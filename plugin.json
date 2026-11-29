@@ -1,12 +1,12 @@
 {
   "manifestVersion": 1,
-  "id": "jinghan.spoof-proxy",
+  "id": "mi.spoof-proxy",
   "name": {
-    "zh-CN": "伪装客户端密匙聚合",
-    "default": "Client Spoof Proxy"
+    "zh-CN": "芈 · 伪装客户端密匙聚合",
+    "default": "Mi · Client Spoof Proxy"
   },
-  "version": "1.2.23",
-  "publisher": "jinghan",
+  "version": "1.2.24",
+  "publisher": "mi",
   "repository": "https://github.com/1014411313/spoof-proxy",
   "description": {
     "zh-CN": "本地 HTTP 反代，支持多供应商、多密钥模型聚合与按模型路由、自动获取模型、Chat Completions 与 Responses API 原生转发，可选发送前历史压缩与自动维护决策和任务摘要，以及自动启动恢复。",
@@ -151,8 +151,8 @@
       {
         "id": "panel",
         "title": {
-          "zh-CN": "伪装客户端密匙聚合",
-          "default": "Spoof Proxy"
+          "zh-CN": "芈 · 伪装客户端密匙聚合",
+          "default": "Mi · Client Spoof Proxy"
         },
         "slot": "settings.ai",
         "page": "pages/config.html",
