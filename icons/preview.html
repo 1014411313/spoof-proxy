@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>icon</title>
+<style>html,body{margin:0;background:#222}svg{display:block}</style>
+</head>
+<body>
+<svg id="art" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="伪装客户端密匙聚合">
+  <defs>
+    <linearGradient id="g" x1="160" y1="112" x2="408" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6FB4CB"/>
+      <stop offset="1" stop-color="#38C98A"/>
+    </linearGradient>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#16212B"/>
+      <stop offset="1" stop-color="#0D141C"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="8" y="8" width="496" height="496" rx="106" fill="none" stroke="#66A6BD" stroke-opacity="0.22" stroke-width="3"/>
+  <g fill="none" stroke="url(#g)" stroke-width="14" stroke-linecap="round">
+    <path d="M92 182 H146"/>
+    <path d="M92 228 H146"/>
+    <path d="M92 274 H146"/>
+  </g>
+  <path d="M288 122 L404 170 V268 C404 334 350 376 288 398 C226 376 172 334 172 268 V170 Z"
+        fill="none" stroke="url(#g)" stroke-width="20" stroke-linejoin="round"/>
+  <circle cx="288" cy="238" r="30" fill="url(#g)"/>
+  <rect x="277" y="256" width="22" height="66" rx="11" fill="url(#g)"/>
+</svg>
+<script>
+window.exportPng = async function (size) {
+  const svg = document.getElementById('art').cloneNode(true);
+  svg.setAttribute('width', size);
+  svg.setAttribute('height', size);
+  const xml = new XMLSerializer().serializeToString(svg);
+  const url = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(xml)));
+  const img = new Image();
+  await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, size, size);
+  return canvas.toDataURL('image/png');
+};
+</script>
+</body>
+</html>

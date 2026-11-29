@@ -1,0 +1,6 @@
+*.zip
+node_modules/
+.DS_Store
+icons/preview-512.png
+icons/logo-48.png
+icons/logo-48-zoom.png

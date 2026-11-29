@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "properties": {
+    "defaultProviderId": { "type": "string", "description": "默认供应商 ID；对应 /v1 地址" },
+    "providers": {
+      "type": "array", "maxItems": 64,
+      "description": "完整供应商列表；各供应商通过 /p/{id}/v1 独立访问。省略 apiKeys 保留原密钥，空数组清空，**** 保留同 ID 密钥。",
+      "items": {
+        "type": "object", "required": ["id", "upstream"], "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "name": { "type": "string", "maxLength": 120 },
+          "upstream": { "type": "string" },
+          "apiType": { "type": "string", "enum": ["auto", "chat", "responses"], "description": "默认测试协议；请求按原生端点透传，不做协议转换" },
+          "apiKeys": {
+            "type": "array", "maxItems": 128,
+            "items": { "type": "object", "required": ["id", "value"], "additionalProperties": false,
+              "properties": { "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" }, "value": { "type": "string", "minLength": 1 } }
+            }
+          },
+          "tokenMode": { "type": "string", "enum": ["bearer", "x-api-key", "both"] },
+          "profile": { "type": "string", "enum": ["codex", "claude-code", "opencode", "cursor", "cline", "roo", "kilo", "copilot", "grok-cli", "trae", "qoder", "custom"] },
+          "proxy": { "type": "string" },
+          "extraHeaders": { "type": "object", "additionalProperties": { "type": "string" } },
+          "stripStainless": { "type": "boolean" },
+          "rewriteBody": { "type": "boolean" },
+          "compactEnabled": { "type": "boolean", "description": "是否为此供应商启用历史压缩，默认开启；同时受全局 compactEnabled 总开关控制，关闭时不压缩且不调用自动摘要" }
+        }
+      }
+    },
+    "upstream": { "type": "string", "description": "上游地址，如 https://gw.example.com" },
+    "token": { "type": "string", "description": "上游 Token，不带 Bearer 前缀" },
+    "tokenMode": { "type": "string", "enum": ["bearer", "x-api-key", "both"], "description": "Token 注入方式" },
+    "profile": {
+      "type": "string",
+      "enum": ["codex", "claude-code", "opencode", "cursor", "cline", "roo", "kilo", "copilot", "grok-cli", "trae", "qoder", "custom"],
+      "description": "伪装档位"
+    },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "本地监听端口" },
+    "host": { "type": "string", "description": "本地监听地址" },
+    "stripStainless": { "type": "boolean", "description": "删除 x-stainless-* 等 SDK 特征头" },
+    "rewriteBody": { "type": "boolean", "description": "按档位改写请求体（补 instructions / originator 字段）" },
+    "extraHeaders": { "type": "object", "description": "额外注入的请求头" },
+    "proxy": { "type": "string", "description": "上游代理，如 http://127.0.0.1:7890" },
+    "autoStart": { "type": "boolean", "description": "插件加载时自动启动" },
+    "authEnabled": { "type": "boolean", "description": "启用本地反代访问鉴权" },
+    "authMode": { "type": "string", "enum": ["bearer", "basic", "header"], "description": "鉴权方式" },
+    "authToken": { "type": "string", "description": "bearer / 自定义头的密钥" },
+    "authUser": { "type": "string", "description": "basic 鉴权用户名" },
+    "authPass": { "type": "string", "description": "basic 鉴权密码" },
+    "authHeader": { "type": "string", "description": "自定义头鉴权的头名称" },
+    "providerApiKey": { "type": "string", "description": "供一键复制到 AI 供应商的 API Key" },
+    "compactEnabled": { "type": "boolean", "description": "历史压缩总开关；仅对 providers 中 compactEnabled 未关闭的供应商生效" },
+    "compactAutoSummary": { "type": "boolean", "description": "自动维护决策与任务摘要，默认开启；使用当前模型额外付费调用并在插件私有目录缓存，失败时保留历史并返回错误" },
+    "compactMaxTurns": { "type": "integer", "minimum": 11, "maximum": 99, "description": "历史条数超过该值才压缩" },
+    "compactKeepTail": { "type": "integer", "minimum": 6, "maximum": 98, "description": "压缩后保留的最近条数，须小于触发条数" },
+    "compactHandoff": { "type": "string", "maxLength": 8192, "description": "压缩摘录后附带的重要事实" }
+  },
+  "required": []
+}

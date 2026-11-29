@@ -1,0 +1,456 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+const readline = require('node:readline');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const providers = require('../dist/providers');
+
+async function listen(handler) {
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return server;
+}
+async function freePort() {
+  const s = await listen();
+  const port = s.address().port;
+  await new Promise((resolve) => s.close(resolve));
+  return port;
+}
+function runtime(stored, options = {}) {
+  const env = { ...process.env };
+  delete env.AICODE_DATA_DIR;
+  if (options.dataDir) env.AICODE_DATA_DIR = options.dataDir;
+  const child = spawn(process.execPath, [path.join(__dirname, '../dist/main.js')], { cwd: options.cwd || '/', env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let seq = 0;
+  const pending = new Map();
+  let reads = 0;
+  let writes = 0;
+  let saved = structuredClone(stored);
+  let savedText;
+  let overlayText = null;
+  const unsolicited = [];
+  const lines = readline.createInterface({ input: child.stdout });
+  const send = (msg) => child.stdin.write(JSON.stringify(msg) + '\n');
+  lines.on('line', (line) => {
+    const msg = JSON.parse(line);
+    if (msg.method === 'host.fs.stat') {
+      if (msg.params && msg.params.path === 'data://overlay.json') return send({ id: msg.id, result: { exists: !!overlayText, isDir: false } });
+      if (options.failStat) return send({ id: msg.id, error: { message: 'permission denied' } });
+      return send({ id: msg.id, result: { exists: !!saved || !!options.directory, isDir: !!options.directory } });
+    }
+    if (msg.method === 'host.fs.read') {
+      if (msg.params && msg.params.path === 'data://overlay.json') {
+        if (overlayText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
+        return send({ id: msg.id, result: { content: overlayText } });
+      }
+      reads++;
+      if (options.readError) return send({ id: msg.id, error: options.readError });
+      if (reads <= (options.failReads || 0)) return send({ id: msg.id, error: { code: 'UNAVAILABLE', message: 'workspace switching' } });
+      if (Object.hasOwn(options, 'rawContent')) return send({ id: msg.id, result: { content: options.rawContent } });
+      if (options.directory || (!saved && options.notFile)) return send({ id: msg.id, error: { message: 'not a file: data://config.json' } });
+      if (!saved) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
+      return send({ id: msg.id, result: { content: savedText ?? JSON.stringify(saved) } });
+    }
+    if (msg.method === 'host.fs.write') {
+      if (msg.params && msg.params.path === 'data://overlay.json') { overlayText = msg.params.content; return send({ id: msg.id, result: {} }); }
+      writes++;
+      if (options.failWrites) return send({ id: msg.id, error: { message: 'write failed' } });
+      savedText = msg.params.content;
+      saved = JSON.parse(savedText);
+      return send({ id: msg.id, result: {} });
+    }
+    const item = pending.get(msg.id);
+    if (item) {
+      pending.delete(msg.id);
+      clearTimeout(item.timer);
+      if (msg.error) item.reject(new Error(msg.error.message));
+      else item.resolve(msg.result);
+    } else if (msg.error) unsolicited.push(msg.error);
+  });
+  return {
+    child, unsolicited,
+    get saved() { return saved; }, get reads() { return reads; }, get writes() { return writes; },
+    call(handler, args = {}) {
+      return new Promise((resolve, reject) => {
+        const id = ++seq;
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error('RPC timeout: ' + handler)); }, 8000);
+        pending.set(id, { resolve, reject, timer });
+        send({ jsonrpc: '2.0', id, method: handler.startsWith('hooks.') ? 'hook.invoke' : 'ui.invoke', params: { handler, args } });
+      });
+    },
+    async close() {
+      if (child.exitCode !== null) return;
+      const exit = new Promise((resolve) => child.once('exit', resolve));
+      child.stdin.end();
+      const timer = setTimeout(() => child.kill(), 1500);
+      await exit;
+      clearTimeout(timer);
+      for (const item of pending.values()) clearTimeout(item.timer);
+    },
+  };
+}
+async function request(port, url, payload, extra = {}) {
+  const body = Buffer.isBuffer(payload) ? payload : payload === undefined ? null : Buffer.from(JSON.stringify(payload));
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port, path: url, method: extra.method || (body ? 'POST' : 'GET'), headers: { 'content-type': 'application/json', ...extra.headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('error', reject);
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString() }));
+    });
+    req.on('error', reject);
+    req.setTimeout(5000, () => req.destroy(new Error('test timeout')));
+    req.end(body);
+  });
+}
+function provider(id, upstream, keys = []) {
+  return { id, name: id, upstream, apiType: 'responses', apiKeys: keys.map((value, i) => ({ id: 'key-' + i, value })), profile: 'custom' };
+}
+
+test('旧配置迁移、脱敏回写与无效供应商校验', () => {
+  const migrated = providers.migrateConfig({ upstream: 'https://example.com/v1', token: 'old-key', profile: 'codex' }, ['codex']);
+  assert.equal(migrated.providers[0].apiKeys[0].value, 'old-key');
+  assert.equal(migrated.token, undefined);
+  const masked = providers.redactConfig(migrated);
+  assert.equal(masked.providers[0].apiKeys[0].value, '****');
+  assert.equal(providers.normalizeProviders(masked.providers, migrated.providers)[0].apiKeys[0].value, 'old-key');
+  assert.throws(() => providers.normalizeProviders([provider('../bad', '')]), /ID/);
+  assert.throws(() => providers.normalizeProviders([provider('x', 'file:///etc/passwd')]), /HTTP/);
+  assert.throws(() => providers.normalizeProviders([provider('x', ''), provider('x', '')]), /重复/);
+  assert.equal(providers.targetUrl('https://example.com/v1/responses', '/v1/responses/resp_1?x=1').href, 'https://example.com/v1/responses/resp_1?x=1');
+});
+
+test('并发供应商路由、多密钥轮询和 Responses 原生 JSON/SSE/工具调用', async (t) => {
+  const seen = [];
+  const sse = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"你好"}\n\nevent: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","delta":"{}"}\n\nevent: response.completed\ndata: {"type":"response.completed"}\n\n';
+  const upstream = await listen(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks);
+    const body = raw.length ? JSON.parse(raw) : null;
+    if (req.url === '/v1/models') {
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({ data: [{ id: 'test' }] }));
+    }
+    seen.push({ url: req.url, headers: req.headers, body });
+    if (body?.stream) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(sse.slice(0, 45));
+      setTimeout(() => res.end(sse.slice(45)), 10);
+    } else if (req.url.includes('error')) {
+      res.writeHead(401, { 'content-type': 'text/plain' }); res.end('x'.repeat(9000));
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'resp_test', object: 'response', body, url: req.url, auth: req.headers.authorization, key: req.headers['x-api-key'] }));
+    }
+  });
+  t.after(() => upstream.close());
+  const port = await freePort();
+  const root = 'http://127.0.0.1:' + upstream.address().port;
+  const a = provider('a', root + '/v1/responses', ['a-one', 'a-two']);
+  const b = { ...provider('b', root + '/v1', ['b-one']), tokenMode: 'x-api-key' };
+  const rt = runtime({ port, providers: [a, b], defaultProviderId: 'a', autoStart: false });
+  t.after(() => rt.close());
+  await rt.call('tools.start');
+  const input = { model: 'test', input: [{ type: 'function_call_output', call_id: 'call_1', output: '{}' }], tools: [{ type: 'function', name: 'lookup', parameters: { type: 'object' } }], stream: false };
+  const results = await Promise.all(Array.from({ length: 6 }, (_, i) => request(port, i % 2 ? '/p/b/v1/responses' : '/v1/responses', input, { headers: { authorization: 'Bearer local-secret', 'session-id': 'session-a' } })));
+  assert.ok(results.every((r) => r.status === 200));
+  const aCalls = seen.filter((r) => r.headers.authorization);
+  assert.equal(new Set(aCalls.map((r) => r.headers.authorization)).size, 1);
+  assert.ok(seen.filter((r) => r.headers['x-api-key']).every((r) => r.headers['x-api-key'] === 'b-one' && !r.headers.authorization));
+  assert.ok(seen.every((r) => r.url === '/v1/responses' && r.headers['session-id'] === 'session-a'));
+  assert.deepEqual(seen[0].body, input);
+  assert.equal((await request(port, '/p/b/v1/responses', { ...input, stream: true })).text, sse);
+  assert.equal((await request(port, '/p/b/v1/responses/resp_test?include=output')).status, 200);
+  assert.equal((await request(port, '/p/a/v1/responses/resp_test', undefined, { method: 'DELETE' })).status, 200);
+  const continuation = await request(port, '/p/a/v1/responses', { ...input, previous_response_id: 'resp_test' });
+  assert.equal(continuation.status, 200);
+  assert.equal(JSON.parse(continuation.text).auth, aCalls[0].headers.authorization);
+  assert.equal((await request(port, '/p/a/v1/responses', { ...input, previous_response_id: 'unknown' })).status, 409);
+  const err = await request(port, '/p/a/v1/error');
+  assert.equal(err.status, 401); assert.equal(err.text.length, 9000);
+  assert.equal((await request(port, '/p/unknown/v1/responses', input)).status, 404);
+  const state = await rt.call('tools.status');
+  assert.ok(!JSON.stringify(state).includes('a-one'));
+  await rt.call('tools.config', { providers: state.config.providers, defaultProviderId: 'b' });
+  assert.equal(JSON.parse((await request(port, '/v1/responses', input)).text).key, 'b-one');
+  const probe = await rt.call('ui.test', { providerId: 'a', apiType: 'responses', model: 'test' });
+  assert.equal(probe.status, 200);
+  assert.equal(seen.at(-1).body.input, 'ping');
+  assert.equal(seen.at(-1).body.messages, undefined);
+  const chat = await rt.call('ui.test', { providerId: 'b', apiType: 'chat', model: 'test' });
+  assert.equal(chat.status, 200);
+  assert.equal(seen.at(-1).url, '/v1/chat/completions');
+  assert.equal(rt.unsolicited.length, 0);
+});
+
+test('HTTP 聚合模型接口、按模型选密钥与失败密钥隔离', async (t) => {
+  const received = [];
+  const upstream = await listen(async (req, res) => {
+    const key = req.headers.authorization;
+    if (req.url === '/v1/models') {
+      if (key === 'Bearer broken') { res.writeHead(401); return res.end('{}'); }
+      return res.end(JSON.stringify({ data: (key === 'Bearer alpha-key' ? ['alpha', 'shared'] : ['beta', 'shared']).map(id => ({ id })) }));
+    }
+    const chunks = []; for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks));
+    received.push({ key, model: body.model });
+    res.end(JSON.stringify({ id: 'resp_' + received.length, object: 'response' }));
+  });
+  t.after(() => upstream.close());
+  const port = await freePort();
+  const rt = runtime({ port, autoStart: false, providers: [provider('union', 'http://127.0.0.1:' + upstream.address().port, ['alpha-key', 'beta-key', 'broken'])], defaultProviderId: 'union' });
+  t.after(() => rt.close());
+  await rt.call('tools.start');
+  const catalog = await rt.call('ui.models', { providerId: 'union' });
+  assert.equal(catalog.partial, true);
+  assert.deepEqual(catalog.models.map(m => m.id), ['alpha', 'beta', 'shared']);
+  const list = await request(port, '/p/union/v1/models');
+  assert.equal(list.status, 200);
+  assert.equal(list.headers['x-spoof-models-partial'], 'true');
+  assert.deepEqual(JSON.parse(list.text).data.map(m => m.id), ['alpha', 'beta', 'shared']);
+  for (const model of ['beta', 'alpha', 'shared', 'shared']) assert.equal((await request(port, '/v1/responses', { model, input: 'ping' })).status, 200);
+  assert.deepEqual(received.map(r => r.key), ['Bearer beta-key', 'Bearer alpha-key', 'Bearer alpha-key', 'Bearer beta-key']);
+  assert.equal((await request(port, '/v1/responses', { model: 'missing', input: 'ping' })).status, 503);
+  assert.equal(received.length, 4);
+});
+
+test('未压缩与压缩炸弹请求均限制为 16 MiB，超限返回 413 且不转发', async (t) => {
+  let forwarded = 0;
+  const upstream = await listen(async (req, res) => {
+    forwarded++;
+    for await (const _ of req) {}
+    res.end('{}');
+  });
+  t.after(() => upstream.close());
+  const port = await freePort();
+  const rt = runtime({ port, autoStart: false, providers: [{
+    ...provider('limit', 'http://127.0.0.1:' + upstream.address().port, ['fixture-key']),
+    rewriteBody: true,
+  }], defaultProviderId: 'limit' });
+  t.after(() => rt.close());
+  await rt.call('tools.start');
+  const huge = Buffer.alloc(16 * 1024 * 1024 + 1, 0x20);
+  const plain = await request(port, '/v1/responses', huge);
+  assert.equal(plain.status, 413);
+  const compressed = zlib.gzipSync(huge);
+  const bomb = await request(port, '/v1/responses', compressed, { headers: { 'content-encoding': 'gzip' } });
+  assert.equal(bomb.status, 413);
+  assert.equal(forwarded, 0);
+});
+
+test('压缩 Responses 改写后移除编码头，本地鉴权不传上游', async (t) => {
+  let got;
+  const upstream = await listen(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    got = { headers: req.headers, body: JSON.parse(Buffer.concat(chunks)) };
+    res.end('{}');
+  });
+  t.after(() => upstream.close());
+  const port = await freePort();
+  const rt = runtime({ port, autoStart: false, authEnabled: true, authMode: 'header', authHeader: 'x-local-auth', authToken: 'local-only', providers: [{ ...provider('a', 'http://127.0.0.1:' + upstream.address().port, ['upstream-only']), profile: 'codex', rewriteBody: true }], defaultProviderId: 'a' });
+  t.after(() => rt.close());
+  await rt.call('tools.start');
+  assert.equal((await request(port, '/v1/responses', {})).status, 401);
+  const result = await request(port, '/v1/responses', zlib.gzipSync(JSON.stringify({ model: 'test', input: 'hi', stream: false })), { headers: { 'content-encoding': 'gzip', 'x-local-auth': 'local-only' } });
+  assert.equal(result.status, 200);
+  assert.equal(got.headers['content-encoding'], undefined);
+  assert.equal(got.headers['x-local-auth'], undefined);
+  assert.equal(got.body.stream, false);
+  assert.equal(got.body.store, false);
+});
+
+test('自启关闭遵守开关，运行时重建从保存配置恢复', async (t) => {
+  const port = await freePort();
+  const stored = { upstream: 'http://127.0.0.1:1', token: 'old-key', port, autoStart: false };
+  const first = runtime(stored);
+  t.after(() => first.close());
+  await first.call('hooks.boot');
+  assert.equal((await first.call('tools.status')).running, false);
+  await first.call('tools.config', { autoStart: true });
+  assert.equal((await first.call('tools.status')).port, port);
+  const persisted = first.saved;
+  await first.close();
+  const second = runtime(persisted);
+  t.after(() => second.close());
+  await second.call('hooks.boot');
+  assert.equal((await second.call('tools.status')).port, port);
+  await second.call('tools.stop');
+  await second.call('hooks.boot');
+  assert.equal((await second.call('tools.status')).running, false);
+});
+
+test('工作区切换期间配置暂不可读时恢复重读，不写默认值', async (t) => {
+  const port = await freePort();
+  const rt = runtime({ upstream: 'http://127.0.0.1:1', token: 'retained', port, autoStart: true }, { failReads: 1 });
+  t.after(() => rt.close());
+  const boot = await rt.call('hooks.boot');
+  if (!boot.ok) await rt.call('hooks.boot');
+  assert.equal((await rt.call('tools.status')).running, true);
+  assert.equal(rt.reads, 2);
+  assert.equal(rt.writes, 0);
+});
+
+test('端口占用不漂移，释放后生命周期钩子可恢复', async (t) => {
+  const blocker = await listen((_q, s) => s.end('occupied'));
+  const port = blocker.address().port;
+  t.after(() => blocker.close());
+  const rt = runtime({ upstream: 'http://127.0.0.1:1', port, autoStart: true });
+  t.after(() => rt.close());
+  const boot = await rt.call('hooks.boot');
+  assert.equal(boot.ok, false);
+  assert.equal((await rt.call('tools.status')).port, null);
+  assert.equal(rt.writes, 0);
+  await new Promise((resolve) => blocker.close(resolve));
+  await rt.call('hooks.boot');
+  assert.equal((await rt.call('tools.status')).port, port);
+});
+
+test('无需打开页面或触发钩子，定时恢复会重新读取配置并启动', async (t) => {
+  const port = await freePort();
+  const rt = runtime({ upstream: 'http://127.0.0.1:1', port, autoStart: true }, { failReads: 1 });
+  t.after(() => rt.close());
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  assert.equal((await request(port, '/__spoof/health')).status, 200);
+  assert.equal(rt.reads, 2);
+  assert.equal(rt.writes, 0);
+});
+
+test('页面运行开关可启停，并发点击合并且手动停止后不自动重启', async (t) => {
+  const port = await freePort();
+  const rt = runtime({ upstream: 'http://127.0.0.1:1', port, autoStart: false });
+  t.after(() => rt.close());
+  const results = await Promise.all([rt.call('ui.toggle'), rt.call('ui.toggle')]);
+  assert.ok(results.every(r => r.running && r.message.includes('启动')));
+  assert.equal((await request(port, '/__spoof/health')).status, 200);
+  await rt.call('tools.config', { autoStart: true });
+  assert.equal((await rt.call('ui.toggle')).running, false);
+  await rt.call('hooks.boot');
+  assert.equal((await rt.call('tools.status')).running, false);
+  assert.equal((await rt.call('ui.toggle')).running, true);
+});
+
+test('首次安装配置缺失且宿主返回 not a file 时可加载并首次保存', async (t) => {
+  const rt = runtime(null, { notFile: true });
+  t.after(() => rt.close());
+  const initial = await rt.call('ui.getState');
+  assert.equal(initial.running, false);
+  assert.equal(initial.config.providers.length, 1);
+  assert.equal(rt.writes, 0);
+  await rt.call('ui.saveConfig', { upstream: 'http://127.0.0.1:1', token: 'fixture-key' });
+  assert.equal(rt.saved.providers[0].apiKeys[0].value, 'fixture-key');
+});
+
+test('配置路径为目录或无法检查状态时保持报错且不写入', async (t) => {
+  for (const options of [{ directory: true }, { notFile: true, failStat: true }]) {
+    const rt = runtime(null, options);
+    t.after(() => rt.close());
+    await assert.rejects(rt.call('ui.getState'), /not a file|permission denied/);
+    assert.equal(rt.writes, 0);
+  }
+});
+
+for (const [label, rawContent] of [
+  ['含 NOT_FOUND 的损坏 JSON', '{"x": NOT_FOUND}'],
+  ['普通损坏 JSON', '{"x":'],
+  ['空文件', ''],
+  ['纯空白文件', '   \n'],
+  ['JSON null', 'null'],
+  ['JSON 数组', '[]'],
+  ['JSON 字符串', '"value"'],
+  ['providers 为对象', '{"providers":{"saved":"data"}}'],
+  ['providers 为 null', '{"providers":null}'],
+  ['providers 为字符串', '{"providers":"invalid"}'],
+]) {
+  test('拒绝异常配置且禁止保存或启动覆盖：' + label, async (t) => {
+    const rt = runtime(null, { rawContent });
+    t.after(() => rt.close());
+    await assert.rejects(rt.call('ui.getState'), /配置/);
+    await assert.rejects(rt.call('ui.saveConfig', { upstream: 'http://127.0.0.1:1' }), /配置/);
+    await assert.rejects(rt.call('tools.start'), /配置/);
+    assert.equal(rt.writes, 0);
+  });
+}
+
+test('文件读取错误声称不存在但 stat 确认存在时禁止覆盖', async (t) => {
+  const rt = runtime({ upstream: 'http://127.0.0.1:1', token: 'fixture-preserved' }, {
+    readError: { code: 'FILE_NOT_FOUND', message: 'not found' },
+  });
+  t.after(() => rt.close());
+  await assert.rejects(rt.call('ui.getState'), /not found/);
+  await assert.rejects(rt.call('ui.saveConfig', { autoStart: false }), /not found/);
+  assert.equal(rt.writes, 0);
+  assert.equal(rt.saved.token, 'fixture-preserved');
+});
+
+test('首次运行普通缺失错误可初始化且未保存前不写盘', async (t) => {
+  const rt = runtime(null);
+  t.after(() => rt.close());
+  assert.equal((await rt.call('ui.getState')).config.providers.length, 1);
+  assert.equal(rt.writes, 0);
+});
+
+test('旧版配置可迁移，显式空供应商列表保持为空', async (t) => {
+  for (const [rawContent, count] of [
+    ['{"upstream":"http://127.0.0.1:1","token":"fixture-legacy"}', 1],
+    ['{"providers":[],"defaultProviderId":""}', 0],
+    ['{}', 1],
+  ]) {
+    const rt = runtime(null, { rawContent });
+    t.after(() => rt.close());
+    assert.equal((await rt.call('ui.getState')).config.providers.length, count);
+    assert.equal(rt.writes, 0);
+  }
+});
+
+test('固定数据目录真实落盘，进程退出和工作区切换后恢复同一配置', async (t) => {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'spoof-persistence-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const first = runtime(null, { dataDir: directory });
+  t.after(() => first.close());
+  const port = await freePort();
+  await first.call('ui.saveConfig', {
+    providers: [provider('saved', 'http://127.0.0.1:1', ['fixture-persisted-key'])],
+    defaultProviderId: 'saved', port, autoStart: true,
+  });
+  assert.equal(first.writes, 0);
+  const disk = JSON.parse(await fs.readFile(path.join(directory, 'config.json'), 'utf8'));
+  assert.equal(disk.providers[0].apiKeys[0].value, 'fixture-persisted-key');
+  await first.close();
+  const second = runtime(null, { dataDir: directory, cwd: directory });
+  t.after(() => second.close());
+  await second.call('hooks.boot');
+  const state = await second.call('ui.getState');
+  assert.equal(state.config.providers[0].id, 'saved');
+  assert.equal(state.config.providers[0].upstream, 'http://127.0.0.1:1');
+  assert.equal(state.running, true);
+  assert.equal(state.port, port);
+  assert.equal(second.reads, 0);
+  await second.call('ui.saveConfig', { autoStart: false });
+  const backup = JSON.parse(await fs.readFile(path.join(directory, 'config.json.bak'), 'utf8'));
+  assert.equal(backup.autoStart, true);
+  assert.equal(backup.providers[0].apiKeys[0].value, 'fixture-persisted-key');
+  assert.equal((await fs.stat(path.join(directory, 'config.json'))).mode & 0o777, 0o600);
+  await second.close();
+});
+
+test('未配置上游时点击启动不会把空配置写入磁盘', async (t) => {
+  const rt = runtime(null);
+  t.after(() => rt.close());
+  await assert.rejects(rt.call('ui.start'), /上游地址/);
+  assert.equal(rt.writes, 0);
+});
+
+test('保存失败不会替换内存配置', async (t) => {
+  const rt = runtime({ upstream: 'http://127.0.0.1:1', autoStart: false }, { failWrites: true });
+  t.after(() => rt.close());
+  await assert.rejects(rt.call('tools.config', { autoStart: true }), /write failed/);
+  const state = await rt.call('tools.status');
+  assert.equal(state.config.autoStart, false);
+  assert.equal(state.running, false);
+});
