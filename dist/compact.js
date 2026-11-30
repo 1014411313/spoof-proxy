@@ -32,6 +32,64 @@ function textOf(item) {
   return '';
 }
 
+const TRIM_DEFAULTS = { chars: 6000, head: 1500, tail: 1000, recent: 15 };
+
+function trimSettings(config) {
+  const source = config || {};
+  const chars = Number.isInteger(source.toolOutputTrimChars) ? source.toolOutputTrimChars : TRIM_DEFAULTS.chars;
+  const recent = Number.isInteger(source.toolOutputKeepRecent) ? source.toolOutputKeepRecent : TRIM_DEFAULTS.recent;
+  return {
+    enabled: source.compactEnabled === true && source.toolOutputTrim !== false,
+    chars: Math.min(Math.max(chars, 2000), 60000),
+    head: TRIM_DEFAULTS.head,
+    tail: TRIM_DEFAULTS.tail,
+    recent: Math.min(Math.max(recent, 0), 40),
+  };
+}
+
+function trimText(value, settings) {
+  if (typeof value !== 'string' || value.length <= settings.chars) return null;
+  return value.slice(0, settings.head)
+    + '\n…[已省略 ' + (value.length - settings.head - settings.tail) + ' 字符]…\n'
+    + value.slice(-settings.tail);
+}
+
+// 只瘦身较早的工具结果与超长工具参数；用户/模型消息、系统规则、推理项均不动。
+// 替换而不是原地修改，避免连带改变摘要输入（dropped 与保留项共享对象引用）。
+function trimItems(result, config) {
+  const settings = trimSettings(config);
+  if (!settings.enabled || !Array.isArray(result.items)) return false;
+  const items = result.items;
+  const limit = Math.max(0, items.length - settings.recent);
+  let changed = false;
+  for (let i = 0; i < limit; i++) {
+    const item = items[i];
+    if (!item || typeof item !== 'object') continue;
+    if (item.type === 'function_call_output' || item.type === 'custom_tool_call_output') {
+      const next = trimText(item.output, settings);
+      if (next !== null) { items[i] = { ...item, output: next }; changed = true; }
+    } else if (item.type === 'function_call' || item.type === 'custom_tool_call') {
+      const next = trimText(item.arguments, settings);
+      if (next !== null) { items[i] = { ...item, arguments: next }; changed = true; }
+    } else if (item.role === 'tool') {
+      const next = trimText(item.content, settings);
+      if (next !== null) { items[i] = { ...item, content: next }; changed = true; }
+    } else if (Array.isArray(item.tool_calls)) {
+      let calls = null;
+      for (let j = 0; j < item.tool_calls.length; j++) {
+        const call = item.tool_calls[j];
+        const next = trimText(call && call.function && call.function.arguments, settings);
+        if (next !== null) {
+          calls = calls || item.tool_calls.slice();
+          calls[j] = { ...call, function: { ...call.function, arguments: next } };
+        }
+      }
+      if (calls) { items[i] = { ...item, tool_calls: calls }; changed = true; }
+    }
+  }
+  return changed;
+}
+
 function excerpt(items, handoff) {
   const lines = [];
   const picked = new Set([...items.slice(0, 8), ...items.slice(-28)]);
@@ -116,34 +174,10 @@ function prepareBody(body, config, url) {
 
 function applyToBody(body, config, url) {
   const result = prepareBody(body, config, url);
-  if (result.folded) body[result.field] = result.items;
+  result.trimmed = trimItems(result, config);
+  if (result.folded || result.trimmed) body[result.field] = result.items;
   return result;
 }
 
-async function applyToBodyAsync(body, config, url, summarize) {
-  const result = prepareBody(body, config, url);
-  if (!result.folded) return result;
-  if (config.compactAutoSummary !== false) {
-    try {
-      const brief = await summarize(result.dropped, result.protocol);
-      if (brief === null) {
-        result.summarySkipped = '摘要转入后台生成，本次使用内置摘录';
-      } else {
-        if (typeof brief !== 'string' || !brief.trim()) throw Error('自动摘要为空');
-        const handoff = settingsOf(config).handoff;
-        const text = brief + (handoff ? '\n\n[用户填写的重要事实，以用户最新原文为准]\n' + handoff : '');
-        result.items[result.memoryIndex] = result.protocol === 'chat'
-          ? { role: 'user', content: text }
-          : { type: 'message', role: 'user', content: [{ type: 'input_text', text }] };
-        result.summarized = true;
-      }
-    } catch (error) {
-      // 摘要失败退回 compactItems 已生成的有损摘录，主请求继续，不阻断转发。
-      result.summaryError = String((error && error.message) || error);
-    }
-  }
-  body[result.field] = result.items;
-  return result;
-}
 
-module.exports = { DEFAULTS, settingsOf, protocolOf, applyToBody, applyToBodyAsync, compactItems, safeBoundaries };
+module.exports = { DEFAULTS, settingsOf, protocolOf, applyToBody, compactItems, safeBoundaries, trimItems };

@@ -18,15 +18,17 @@ const keepAliveAgent = new https.Agent({
 const readline = require('readline');
 const providers = require('./providers');
 const compact = require('./compact');
-const { SummaryMemory, PROMPT: SUMMARY_PROMPT } = require('./summary');
+const { redact } = require('./redact');
 const keyCursors = new Map();
 const { ModelCatalog } = require('./models');
 const modelCatalog = new ModelCatalog(fetchModels);
 const responseKeys = new Map();
-const backgroundSummaries = new Set();
+const backgroundSummaries = new Map();
+const backgroundSummaryWarnings = new Map();
+const backgroundSummaryPending = new Map();
 const BACKGROUND_LIMIT = 48;
-// 后台摘要不绑定下游响应，避免主请求结束后被当成“客户端断开”取消。
-const IDLE_SIGNAL = { destroyed: false, once() {}, removeListener() {} };
+const MAX_BACKGROUND_SUMMARIES = 8;
+const MAX_RUNTIME_LOGS = 100;
 
 async function fetchModels(cfg, token) {
   const profile = PROFILES[cfg.profile] || PROFILES.codex;
@@ -93,6 +95,40 @@ function configured() {
 
 function reportStartupError(error) {
   stats.lastError = { at: new Date().toISOString(), message: '启动失败：' + error.message };
+  void recordRuntimeLog('startup-error', error);
+  publishStatus();
+}
+
+async function loadRuntimeLogs() {
+  if (runtimeLogsLoaded) return;
+  try {
+    const raw = await runtimeLogStore.read();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const entries = Array.isArray(parsed) ? parsed : parsed?.entries;
+      if (Array.isArray(entries)) runtimeLogs = entries.filter((entry) => entry && typeof entry.at === 'string' && typeof entry.event === 'string').slice(-MAX_RUNTIME_LOGS);
+    }
+  } catch (error) {
+    stats.lastError = { at: new Date().toISOString(), message: '读取运行日志失败：' + error.message };
+  }
+  runtimeLogsLoaded = true;
+}
+
+function recordRuntimeLog(event, error, details = {}) {
+  const operation = runtimeLogQueue.then(async () => {
+    await loadRuntimeLogs();
+    const secrets = [config.authToken, config.authPass, ...((config.providers || []).flatMap((provider) => (provider.apiKeys || []).map((key) => key.value)))];
+    const entry = { at: new Date().toISOString(), event, message: redact(String(error?.stack || error?.message || error || ''), secrets).slice(0, 2000), ...details };
+    runtimeLogs.push(entry);
+    if (runtimeLogs.length > MAX_RUNTIME_LOGS) runtimeLogs.splice(0, runtimeLogs.length - MAX_RUNTIME_LOGS);
+    await runtimeLogStore.write(JSON.stringify({ version: 1, entries: runtimeLogs }));
+    publishStatus();
+  });
+  runtimeLogQueue = operation.catch((failure) => {
+    stats.lastError = { at: new Date().toISOString(), message: '写入运行日志失败：' + String(failure.message || failure) };
+    publishStatus();
+  });
+  return operation;
 }
 
 async function ensureAutoStart() {
@@ -111,10 +147,8 @@ function scheduleRecovery() {
   recoveryTimer.unref();
 }
 
-// Node 18/22 的 http.Agent 都会把已被上游关闭的空闲 socket 重新派发给下一个请求，
-// TLS socket 在握手期直接抛 "Client network socket disconnected before secure TLS
-// connection was established"（ECONNRESET），且 req.reusedSocket 已为 false，无法据此判断。
-// 这里在 error 时清掉池内失效 socket 并用同一 agent 重发一次；此时 body 尚未写出，重发无副作用。
+// Node 18/22 的 http.Agent 可能把已关闭的空闲 socket 重新派发给下一个请求。
+// 只对幂等方法清理失效 socket 并重试，避免非幂等请求被重复执行。
 function isDeadSocket(sock) {
   return !sock || sock.destroyed || sock.writable === false || sock.readableEnded;
 }
@@ -137,16 +171,19 @@ function isStaleSocketError(e) {
   return String(e.message || e).indexOf('Client network socket disconnected') >= 0;
 }
 
-// 返回值是 req，调用方负责 setTimeout/write/end。
-// 重试只发生一次，且必然在 end() 之前，body 尚未写出。
+// 返回包装对象：调用方设置的空闲超时会绑定到当前请求，重试时也绑定到新请求。
+// 只有幂等方法在命中失效 socket 时重发一次；非幂等请求直接把错误交给 onError，
+// 因为 ECONNRESET 也可能发生在请求已送达、响应头未返回时。
 function httpsRequestFresh(opts, onResponse, onError, bodyBuf) {
   let retried = false;
   let current = null;
+  let timeout = null;
+  const retryable = ['GET', 'HEAD', 'OPTIONS'].includes(String(opts.method || 'GET').toUpperCase());
   const attempt = () => {
     const req = https.request(opts, onResponse);
     current = req;
     req.on('error', (e) => {
-      if (!retried && isStaleSocketError(e)) {
+      if (!retried && retryable && isStaleSocketError(e)) {
         retried = true;
         purgeDeadSockets(keepAliveAgent);
         attempt();
@@ -154,12 +191,16 @@ function httpsRequestFresh(opts, onResponse, onError, bodyBuf) {
       }
       onError(e);
     });
+    if (timeout) req.setTimeout(timeout.ms, timeout.cb);
     if (bodyBuf && bodyBuf.length) req.write(bodyBuf);
     req.end();
   };
   attempt();
   return {
-    setTimeout: (ms, cb) => { if (current) current.setTimeout(ms, cb); },
+    setTimeout: (ms, cb) => {
+      timeout = { ms, cb };
+      if (current) current.setTimeout(ms, cb);
+    },
     destroy: (e) => { if (current) current.destroy(e); },
   };
 }
@@ -197,8 +238,15 @@ function handleHostResponse(id, message) {
 }
 
 const { ConfigStore } = require('./config-store');
-const configStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall);
-const summaryMemory = new SummaryMemory(new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'summaries.json'));
+const configStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'config.json', {
+  validate: (value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || (Object.hasOwn(value, 'providers') && !Array.isArray(value.providers))) throw new Error('磁盘配置格式无效，拒绝覆盖');
+  },
+});
+const runtimeLogStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'runtime-logs.json');
+let runtimeLogs = [];
+let runtimeLogsLoaded = false;
+let runtimeLogQueue = Promise.resolve();
 const overlayStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'overlay.json');
 
 // 使用运行时提供的固定私有目录，避免宿主路径映射随工作区变化。
@@ -247,10 +295,14 @@ const DEFAULT_CONFIG = {
   authHeader: 'x-api-key',
   providerApiKey: '',
   compactEnabled: false,
-  compactAutoSummary: true,
   compactMaxTurns: 85,
   compactKeepTail: 70,
   compactHandoff: '',
+  toolOutputTrim: true,
+  toolOutputTrimChars: 6000,
+  toolOutputKeepRecent: 15,
+  contextHint: true,
+  contextHintInterval: 10,
   removeHeaders: ['host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding'],
 };
 
@@ -405,6 +457,8 @@ const stats = {
   lastError: null,
   lastStatus: null,
   lastUpstreamStatus: null,
+  compacted: 0,
+  trimmed: 0,
   recent: [],
 };
 
@@ -419,16 +473,18 @@ function publishStatus() {
       localBaseUrl: listeningPort ? `http://${displayHost()}:${listeningPort}/v1` : null,
       defaultProviderId: config.defaultProviderId,
       overlayActive,
-      stats: { ...stats, summaryPending: stats.summaryPending || 0, lastSummary: stats.lastSummary ? { ...stats.lastSummary } : null, lastError: stats.lastError ? { ...stats.lastError } : null, recent: stats.recent.slice(0, 20).map((entry) => ({ ...entry })) },
+      stats: { ...stats, lastError: stats.lastError ? { ...stats.lastError } : null, runtimeLogs: runtimeLogs.slice(-10).reverse(), recent: stats.recent.slice(0, 20).map((entry) => ({ ...entry })) },
     };
     sendEvent('proxy.status.changed', payload);
     if (overlayActive) {
-      const overlayState = { running: payload.running, port: payload.port, localBaseUrl: payload.localBaseUrl, defaultProviderId: payload.defaultProviderId, stats: { requests: payload.stats.requests, forwarded: payload.stats.forwarded, upstreamErrors: payload.stats.upstreamErrors, compacted: payload.stats.compacted, summaryPending: payload.stats.summaryPending, lastSummary: payload.stats.lastSummary, lastError: payload.stats.lastError } };
+      const overlayState = { running: payload.running, port: payload.port, localBaseUrl: payload.localBaseUrl, defaultProviderId: payload.defaultProviderId, stats: { requests: payload.stats.requests, forwarded: payload.stats.forwarded, upstreamErrors: payload.stats.upstreamErrors, compacted: payload.stats.compacted, trimmed: payload.stats.trimmed || 0, lastError: payload.stats.lastError } };
       void hostCall('host.overlay.postMessage', { surface: 'runtime-panel', payload: { type: 'state', payload: overlayState } }).catch(() => {});
     }
   }, 100);
   statusTimer.unref();
 }
+
+
 
 function pushRecent(entry) {
   stats.recent.unshift(entry);
@@ -569,6 +625,41 @@ function readRequestBody(req) {
       reject(error);
     });
   });
+}
+
+const CONTEXT_HINT_START = '[反代上下文接续规则]';
+
+function contextHint(cfg) {
+  const raw = Number(cfg.contextHintInterval);
+  const interval = Number.isInteger(raw) && raw >= 3 && raw <= 100 ? raw : 10;
+  return CONTEXT_HINT_START + '\n'
+    + '本会话的历史会被压缩：只保留最近 ' + cfg.compactKeepTail + ' 条，更早的部分只保留内置摘录。\n'
+    + '为保证压缩后仍能接续：\n'
+    + '1. 每 ' + interval + ' 轮左右、或每完成一个阶段性任务，用 3-5 行写下：当前目标、已定决策及理由、改动过的文件路径、未完成事项。\n'
+    + '2. 总结写在回复正文里，不要只放在工具调用或内部思考中。\n'
+    + '3. 必须长期保留的约束、版本号、关键命令，在总结中重复一次。\n'
+    + '4. 不要把关键结论只留在早期历史里。';
+}
+
+// 转发前把接续规则追加到系统提示；已经带过标记的请求不重复追加。
+function injectContextHint(body, cfg, url) {
+  if (cfg.contextHint === false || cfg.compactEnabled !== true) return false;
+  if (!body || typeof body !== 'object') return false;
+  const path = String(url || '').split('?')[0];
+  const hint = contextHint(cfg);
+  if (/\/responses\/?$/.test(path)) {
+    if (typeof body.instructions === 'string' && body.instructions.includes(CONTEXT_HINT_START)) return false;
+    body.instructions = body.instructions ? body.instructions + '\n\n' + hint : hint;
+    return true;
+  }
+  if (/\/chat\/completions\/?$/.test(path) && Array.isArray(body.messages)) {
+    const system = body.messages.find((message) => message && message.role === 'system');
+    if (!system || typeof system.content !== 'string') return false;
+    if (system.content.includes(CONTEXT_HINT_START)) return false;
+    system.content = system.content + '\n\n' + hint;
+    return true;
+  }
+  return false;
 }
 
 function shouldRewrite(reqUrl, cfg) {
@@ -762,63 +853,11 @@ function sendRequest(target, method, headers, bodyBuf, cfg, idleMs, signal) {
   }));
 }
 
-async function requestSummary(cfg, protocol, model, payload, downstream) {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  downstream.once('close', abort);
-  const timer = setTimeout(abort, 120000);
-  let upstream;
-  try {
-    if (downstream.destroyed) throw Error('客户端已断开');
-    const route = protocol === 'chat' ? '/v1/chat/completions' : '/v1/responses';
-    const body = protocol === 'chat'
-      ? { model, stream: false, messages: [{ role: 'system', content: SUMMARY_PROMPT }, { role: 'user', content: JSON.stringify(payload) }] }
-      : { model, stream: false, store: false, reasoning: { effort: 'low' }, instructions: SUMMARY_PROMPT, input: [{ role: 'user', content: [{ type: 'input_text', text: JSON.stringify(payload) }] }] };
-    const headers = buildUpstreamHeaders({ headers: {} }, PROFILES[cfg.profile] || PROFILES.codex, cfg);
-    headers.accept = 'application/json';
-    headers['content-type'] = 'application/json';
-    delete headers['content-encoding'];
-    delete headers['transfer-encoding'];
-    delete headers['session-id'];
-    delete headers.session_id;
-    delete headers['thread-id'];
-    const data = Buffer.from(JSON.stringify(body));
-    headers['content-length'] = String(data.length);
-    stats.summaryCalls = (stats.summaryCalls || 0) + 1;
-    upstream = await sendRequest(buildTargetUrl(route, cfg), 'POST', headers, data, cfg, 120000, controller.signal);
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of upstream) {
-      size += chunk.length;
-      if (size > 1024 * 1024) throw Error('摘要响应过大');
-      chunks.push(chunk);
-    }
-    if (upstream.statusCode >= 400) throw Error('摘要上游 HTTP ' + upstream.statusCode);
-    const response = JSON.parse(decodeBody(Buffer.concat(chunks), upstream.headers).toString('utf8'));
-    if (protocol === 'chat') {
-      const choice = response.choices?.[0];
-      if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') throw Error('摘要输出不完整');
-      return choice.message.content;
-    }
-    if (response.status !== 'completed') throw Error('摘要输出不完整');
-    const text = (response.output || []).filter((item) => item.type === 'message')
-      .flatMap((item) => item.content || []).filter((part) => part.type === 'output_text').map((part) => part.text).join('\n');
-    if (!text) throw Error('摘要没有文本');
-    return text;
-  } catch (error) {
-    if (controller.signal.aborted) throw Error(downstream.destroyed ? '摘要已取消：客户端断开' : '摘要请求超过 120 秒');
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    downstream.removeListener('close', abort);
-    if (upstream && !upstream.complete) upstream.destroy();
-  }
-}
 
-function passthroughRequest(req, url, headers, bodyBuf, idleMs, cfg) {
+function passthroughRequest(req, url, headers, bodyBuf, idleMs, cfg, signal) {
   return new Promise((resolve, reject) => {
     if (bodyBuf && bodyBuf.length) headers['content-length'] = String(bodyBuf.length);
-    sendRequest(url, req.method, headers, bodyBuf, cfg, idleMs).then(resolve).catch(reject);
+    sendRequest(url, req.method, headers, bodyBuf, cfg, idleMs, signal).then(resolve).catch(reject);
   });
 }
 
@@ -991,6 +1030,10 @@ async function handle(req, res) {
     return res.end(JSON.stringify({ error: { message: 'invalid upstream url', type: 'spoof_proxy' } }));
   }
 
+  const abortController = new AbortController();
+  const abortUpstream = () => abortController.abort();
+  res.on('close', abortUpstream);
+
   try {
     if (req.method === 'GET' && /^\/v1\/models(?:\?|$)/.test(req.url)) {
       const catalog = await modelCatalog.load(cfg);
@@ -1026,53 +1069,27 @@ async function handle(req, res) {
     headers = buildUpstreamHeaders(req, profile, cfg);
     if (rewritten) { delete headers['content-encoding']; headers['content-type'] = 'application/json'; }
     if (parsedBody && typeof parsedBody === 'object') {
-      const applied = await compact.applyToBodyAsync(parsedBody, cfg, req.url, async (items, protocol) => {
-        try {
-          if (typeof parsedBody.model !== 'string' || !parsedBody.model) throw Error('摘要需要请求中的模型名称');
-          const session = ['session-id', 'session_id', 'thread-id', 'x-session-id', 'x-aicode-session-id'].map((key) => req.headers[key] || '');
-          const scope = JSON.stringify([cfg.id, cfg.upstream, cfg.token, parsedBody.model, protocol, session, items[0]]);
-          const secrets = [cfg.token, config.authToken, config.authPass, ...(cfg.apiKeys || []).map((key) => key.value)];
-          const pending = await summaryMemory.pending(items, scope);
-          const chars = items.reduce((n, item) => n + JSON.stringify(item).length, 0);
-          if (pending > BACKGROUND_LIMIT || chars > 60000) {
-            stats.summaryPending = pending;
-            if (!backgroundSummaries.has(scope)) {
-              backgroundSummaries.add(scope);
-              summaryMemory.summarize(items, scope, (payload) => requestSummary(cfg, protocol, parsedBody.model, payload, IDLE_SIGNAL), secrets, (progress) => { stats.summaryPending = progress.pending; publishStatus(); })
-                .then((done) => { stats.summaryPending = 0; stats.lastSummary = { at: new Date().toISOString(), covered: done.covered, calls: done.calls, cached: done.cached, background: true }; publishStatus(); })
-                .catch((error) => { stats.summaryPending = Math.max(stats.summaryPending || 0, pending); stats.lastError = { at: new Date().toISOString(), message: '后台摘要失败：' + (error && error.message || error) }; publishStatus(); })
-                .finally(() => backgroundSummaries.delete(scope));
-            }
-            record.summaryPending = pending;
-            return null;
-          }
-          const result = await summaryMemory.summarize(items, scope, (payload) => requestSummary(cfg, protocol, parsedBody.model, payload, res), secrets);
-          stats.lastSummary = { at: new Date().toISOString(), covered: result.covered, calls: result.calls, cached: result.cached };
-          record.summary = { covered: result.covered, calls: result.calls, cached: result.cached };
-          return result.text;
-        } catch (error) {
-          stats.summaryErrors = (stats.summaryErrors || 0) + 1;
-          throw Error('自动摘要失败，已降级为内置摘录转发。' + (error.message ? ' ' + error.message : ''));
-        }
-      });
-      if (applied.summaryError) {
-        stats.lastError = { at: new Date().toISOString(), message: applied.summaryError };
-        record.summaryError = applied.summaryError;
-      } else if (applied.summarySkipped) {
-        stats.lastError = { at: new Date().toISOString(), message: applied.summarySkipped };
-        record.summarySkipped = applied.summarySkipped;
-      }
-      if (applied.folded) {
+      const applied = compact.applyToBody(parsedBody, cfg, req.url);
+      if (applied.folded || applied.trimmed) {
         bodyBuf = Buffer.from(JSON.stringify(parsedBody), 'utf8');
         headers['content-type'] = 'application/json';
         delete headers['content-encoding'];
         headers['content-length'] = String(bodyBuf.length);
-        stats.compacted = (stats.compacted || 0) + 1;
-        stats.lastCompact = { before: applied.before, after: applied.after };
-        record.compacted = applied.before + '->' + applied.after;
+        if (applied.folded) {
+          stats.compacted = (stats.compacted || 0) + 1;
+          stats.lastCompact = { before: applied.before, after: applied.after };
+          record.compacted = applied.before + '->' + applied.after;
+        }
+        if (applied.trimmed) { record.trimmed = true; stats.trimmed = (stats.trimmed || 0) + 1; }
       } else if (applied.skipped) {
         record.compactSkipped = applied.skipped;
       }
+    }
+    if (parsedBody && typeof parsedBody === 'object' && injectContextHint(parsedBody, cfg, req.url)) {
+      bodyBuf = Buffer.from(JSON.stringify(parsedBody), 'utf8');
+      headers['content-type'] = 'application/json';
+      delete headers['content-encoding'];
+      headers['content-length'] = String(bodyBuf.length);
     }
     if (res.destroyed) return;
     const isStream = !!(parsedBody && parsedBody.stream);
@@ -1080,7 +1097,7 @@ async function handle(req, res) {
     record.userAgent = headers['user-agent'];
     record.stream = isStream;
 
-    let upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg);
+    let upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg, abortController.signal);
     record.upstreamStatus = upstreamRes.statusCode;
     stats.lastUpstreamStatus = upstreamRes.statusCode;
 
@@ -1138,11 +1155,18 @@ async function handle(req, res) {
       try { res.destroy(e); } catch (x) {}
     });
     res.on('close', () => {
+      abortUpstream();
       if (!upstreamRes.complete) {
         try { upstreamRes.destroy(); } catch (e) {}
       }
     });
   } catch (e) {
+    if (abortController.signal.aborted) {
+      record.aborted = '客户端已断开，已取消上游请求';
+      record.ms = Date.now() - startedAt;
+      pushRecent(record);
+      return;
+    }
     stats.clientErrors++;
     stats.lastError = { at: new Date().toISOString(), message: String(e && e.message || e) };
     record.error = String(e && e.message || e);
@@ -1222,6 +1246,8 @@ async function startServer(port) {
       server = null;
       listeningPort = null;
       stats.startedAt = null;
+      stats.lastError = { at: new Date().toISOString(), message: '服务监听异常：' + e.message };
+      void recordRuntimeLog('server-error', e);
       reject(e);
     });
     s.listen(chosenPort, config.host || '127.0.0.1', () => {
@@ -1360,6 +1386,16 @@ const handlers = {
   },
   'hooks.boot': async () => {
     try {
+      shuttingDown = false;
+      recoveryTimer = null;
+      await loadRuntimeLogs();
+      const last = runtimeLogs.at(-1);
+      if (last?.event === 'process-started' && last.pid && last.pid !== process.pid) {
+        await recordRuntimeLog('unexpected-exit', '上次插件进程未记录正常退出，可能被系统或宿主强制终止', { pid: last.pid });
+      } else if (last?.event === 'plugin-stopping' && last.pid === process.pid) {
+        await recordRuntimeLog('plugin-resumed', '插件重新启用', { pid: process.pid });
+      }
+      if (!last || last.pid !== process.pid) await recordRuntimeLog('process-started', '插件运行进程启动', { pid: process.pid });
       const r = await ensureAutoStart();
       const overlay = await restoreOverlay();
       return { ok: true, ...r, overlay };
@@ -1371,11 +1407,16 @@ const handlers = {
     overlayActive = false;
     shuttingDown = true;
     clearTimeout(recoveryTimer);
+    recoveryTimer = null;
     if (startPromise) await startPromise.catch(() => {});
+    await recordRuntimeLog('plugin-stopping', '插件正在停用或卸载', { pid: process.pid });
     return stopServer();
   },
   'tools.start': async (args) => {
     await configLoad();
+    shuttingDown = false;
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
     manuallyStopped = false;
     if (args.profile) {
       if (!PROFILES[args.profile]) throw new Error('客户端档位无效');
@@ -1408,14 +1449,14 @@ const handlers = {
       note: providerNote(),
       credential: { key: config.providerApiKey ? '****' : null },
       defaultProviderId: config.defaultProviderId,
-      stats: Object.assign({}, stats, { recent: stats.recent.slice(0, 10) }),
+      stats: Object.assign({}, stats, { runtimeLogs: runtimeLogs.slice(-10).reverse(), recent: stats.recent.slice(0, 10) }),
       config: publicConfig(),
     };
   },
   'tools.config': async (args) => {
     await configLoad();
     const next = JSON.parse(JSON.stringify(config));
-    const keys = ['port', 'host', 'autoStart', 'authEnabled', 'authMode', 'authToken', 'authUser', 'authPass', 'authHeader', 'providerApiKey', 'defaultProviderId', 'compactEnabled', 'compactAutoSummary', 'compactMaxTurns', 'compactKeepTail', 'compactHandoff'];
+    const keys = ['port', 'host', 'autoStart', 'authEnabled', 'authMode', 'authToken', 'authUser', 'authPass', 'authHeader', 'providerApiKey', 'defaultProviderId', 'compactEnabled', 'compactMaxTurns', 'compactKeepTail', 'compactHandoff', 'toolOutputTrim', 'toolOutputTrimChars', 'toolOutputKeepRecent', 'contextHint', 'contextHintInterval'];
     for (const key of keys) {
       if (args[key] === undefined || args[key] === null) continue;
       if (['authToken', 'authPass', 'providerApiKey'].includes(key) && args[key] === '****') continue;
@@ -1442,12 +1483,19 @@ const handlers = {
     if (!next.providers.length) next.defaultProviderId = '';
     if (next.authEnabled && !(next.authMode === 'basic' ? next.authUser && next.authPass : next.authToken)) throw new Error('启用鉴权需要填写凭据');
     if (typeof next.compactEnabled !== 'boolean') throw new Error('compactEnabled 必须为布尔值');
-    if (typeof next.compactAutoSummary !== 'boolean') throw new Error('compactAutoSummary 必须为布尔值');
     next.compactMaxTurns = Number(next.compactMaxTurns);
     next.compactKeepTail = Number(next.compactKeepTail);
     if (!Number.isInteger(next.compactMaxTurns) || next.compactMaxTurns < 11 || next.compactMaxTurns > 99) throw new Error('压缩触发条数必须是 11 到 99 的整数');
     if (!Number.isInteger(next.compactKeepTail) || next.compactKeepTail < 6 || next.compactKeepTail >= next.compactMaxTurns) throw new Error('压缩保留条数必须是 6 到触发条数减 1 之间的整数');
     if (typeof next.compactHandoff !== 'string' || next.compactHandoff.length > 8192) throw new Error('重要事实最多 8192 字符');
+    if (typeof next.contextHint !== 'boolean') throw new Error('contextHint 必须为布尔值');
+    next.contextHintInterval = Number(next.contextHintInterval);
+    if (!Number.isInteger(next.contextHintInterval) || next.contextHintInterval < 3 || next.contextHintInterval > 100) throw new Error('总结间隔必须是 3 到 100 的整数');
+    if (typeof next.toolOutputTrim !== 'boolean') throw new Error('toolOutputTrim 必须为布尔值');
+    next.toolOutputTrimChars = Number(next.toolOutputTrimChars);
+    next.toolOutputKeepRecent = Number(next.toolOutputKeepRecent);
+    if (!Number.isInteger(next.toolOutputTrimChars) || next.toolOutputTrimChars < 2000 || next.toolOutputTrimChars > 60000) throw new Error('工具输出截断阈值必须是 2000 到 60000 的整数');
+    if (!Number.isInteger(next.toolOutputKeepRecent) || next.toolOutputKeepRecent < 0 || next.toolOutputKeepRecent > 40) throw new Error('最近豁免条数必须是 0 到 40 的整数');
     const restart = next.port !== config.port || next.host !== config.host;
     const resume = next.autoStart && !config.autoStart;
     await cfgSave(next);
@@ -1471,7 +1519,7 @@ const handlers = {
       note: providerNote(),
       credential: providerCredential(),
       overlayActive,
-      stats: Object.assign({}, stats, { recent: stats.recent.slice(0, 20) }),
+      stats: Object.assign({}, stats, { runtimeLogs: runtimeLogs.slice(-10).reverse(), recent: stats.recent.slice(0, 20) }),
       config: publicConfig(),
       profiles: Object.keys(PROFILES).map((k) => ({ id: k, label: PROFILES[k].label, userAgent: PROFILES[k].userAgent })),
     };

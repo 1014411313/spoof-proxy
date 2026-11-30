@@ -31,6 +31,7 @@ function runtime(stored, options = {}) {
   let saved = structuredClone(stored);
   let savedText;
   let overlayText = null;
+  let runtimeLogText = null;
   const unsolicited = [];
   const lines = readline.createInterface({ input: child.stdout });
   const send = (msg) => child.stdin.write(JSON.stringify(msg) + '\n');
@@ -38,10 +39,15 @@ function runtime(stored, options = {}) {
     const msg = JSON.parse(line);
     if (msg.method === 'host.fs.stat') {
       if (msg.params && msg.params.path === 'data://overlay.json') return send({ id: msg.id, result: { exists: !!overlayText, isDir: false } });
+      if (msg.params && msg.params.path === 'data://runtime-logs.json') return send({ id: msg.id, result: { exists: runtimeLogText !== null, isDir: false } });
       if (options.failStat) return send({ id: msg.id, error: { message: 'permission denied' } });
       return send({ id: msg.id, result: { exists: !!saved || !!options.directory, isDir: !!options.directory } });
     }
     if (msg.method === 'host.fs.read') {
+      if (msg.params && msg.params.path === 'data://runtime-logs.json') {
+        if (runtimeLogText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
+        return send({ id: msg.id, result: { content: runtimeLogText } });
+      }
       if (msg.params && msg.params.path === 'data://overlay.json') {
         if (overlayText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
         return send({ id: msg.id, result: { content: overlayText } });
@@ -56,6 +62,7 @@ function runtime(stored, options = {}) {
     }
     if (msg.method === 'host.fs.write') {
       if (msg.params && msg.params.path === 'data://overlay.json') { overlayText = msg.params.content; return send({ id: msg.id, result: {} }); }
+      if (msg.params && msg.params.path === 'data://runtime-logs.json') { runtimeLogText = msg.params.content; return send({ id: msg.id, result: {} }); }
       writes++;
       if (options.failWrites) return send({ id: msg.id, error: { message: 'write failed' } });
       savedText = msg.params.content;

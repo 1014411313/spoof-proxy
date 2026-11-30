@@ -24,7 +24,7 @@
           "extraHeaders": { "type": "object", "additionalProperties": { "type": "string" } },
           "stripStainless": { "type": "boolean" },
           "rewriteBody": { "type": "boolean" },
-          "compactEnabled": { "type": "boolean", "description": "是否为此供应商启用历史压缩，默认开启；同时受全局 compactEnabled 总开关控制，关闭时不压缩且不调用自动摘要" }
+          "compactEnabled": { "type": "boolean", "description": "是否为此供应商启用历史压缩；新供应商默认关闭，同时受全局 compactEnabled 总开关控制" }
         }
       }
     },
@@ -51,10 +51,14 @@
     "authHeader": { "type": "string", "description": "自定义头鉴权的头名称" },
     "providerApiKey": { "type": "string", "description": "供一键复制到 AI 供应商的 API Key" },
     "compactEnabled": { "type": "boolean", "description": "历史压缩总开关；仅对 providers 中 compactEnabled 未关闭的供应商生效" },
-    "compactAutoSummary": { "type": "boolean", "description": "自动维护决策与任务摘要，默认开启；使用当前模型额外付费调用并在插件私有目录缓存，失败时保留历史并返回错误" },
     "compactMaxTurns": { "type": "integer", "minimum": 11, "maximum": 99, "description": "历史条数超过该值才压缩" },
     "compactKeepTail": { "type": "integer", "minimum": 6, "maximum": 98, "description": "压缩后保留的最近条数，须小于触发条数" },
-    "compactHandoff": { "type": "string", "maxLength": 8192, "description": "压缩摘录后附带的重要事实" }
+    "compactHandoff": { "type": "string", "maxLength": 8192, "description": "压缩摘录后附带的重要事实" },
+    "contextHint": { "type": "boolean", "description": "转发时追加历史压缩与定期总结规则" },
+    "contextHintInterval": { "type": "integer", "minimum": 3, "maximum": 100, "description": "规则中建议的总结间隔轮数" },
+    "toolOutputTrim": { "type": "boolean", "description": "是否截断较早历史中的超长工具输出与参数" },
+    "toolOutputTrimChars": { "type": "integer", "minimum": 2000, "maximum": 60000, "description": "工具输出超过该字符数才截断" },
+    "toolOutputKeepRecent": { "type": "integer", "minimum": 0, "maximum": 40, "description": "最近多少条历史项目不截断工具输出" }
   },
   "required": []
 }

@@ -175,7 +175,7 @@ test('系统浮层可创建、贴边面板接收实时状态事件并可关闭',
   assert.equal(pushed.params.payload.type, 'state');
   assert.equal(pushed.params.payload.payload.running, false);
   assert.equal(pushed.params.payload.payload.stats.recent, undefined);
-  assert.equal(pushed.params.payload.payload.stats.summaryPending, 0);
+  assert.equal(pushed.params.payload.payload.stats.trimmed, 0);
   const state = await rt.call('ui.getState');
   assert.equal(state.overlayActive, true);
   const closed = await rt.call('ui.overlay.toggle');
@@ -250,7 +250,9 @@ test('端到端：压缩后仍带伪装头转发，关闭时原样透传', { tim
   assert.equal(res.status, 200);
   const forwarded = seen.at(-1);
   assert.ok(forwarded.body.messages.length <= 20, '压缩后不应超过阈值');
-  assert.deepEqual(forwarded.body.messages[0], system);
+  assert.equal(forwarded.body.messages[0].role, 'system');
+  assert.ok(forwarded.body.messages[0].content.startsWith('system prompt'), '原 system 内容应保留在最前');
+  assert.match(forwarded.body.messages[0].content, /反代上下文接续规则/, '应追加接续规则');
   assert.match(forwarded.headers['user-agent'], /codex_cli_rs/);
   assert.equal(forwarded.headers.authorization, 'Bearer upstream-key');
   assert.match(JSON.stringify(forwarded.body.messages), /保留决定：走 v1/);
@@ -264,6 +266,64 @@ test('端到端：压缩后仍带伪装头转发，关闭时原样透传', { tim
   assert.ok(lastPush);
   assert.equal(lastPush.payload.stats.requests >= 2, true);
   assert.doesNotMatch(JSON.stringify(lastPush.payload), /upstream-key/);
+});
+
+test('工具输出与参数仅截断较早历史，关闭开关或处理用户消息时保持原样', () => {
+  const big = 'X'.repeat(20000);
+  const config = {
+    compactEnabled: true,
+    compactMaxTurns: 85,
+    compactKeepTail: 70,
+    toolOutputTrim: true,
+    toolOutputTrimChars: 6000,
+    toolOutputKeepRecent: 15,
+  };
+  const responses = { input: [
+    { type: 'function_call_output', call_id: 'old-output', output: big },
+    { type: 'function_call', call_id: 'old-call', name: 'readFile', arguments: big },
+    { type: 'message', role: 'user', content: '用户原始指令 ' + big },
+    ...Array.from({ length: 17 }, (_, i) => ({ type: 'function_call_output', call_id: 'recent-' + i, output: big })),
+  ] };
+  const responsesResult = compact.applyToBody(responses, config, '/v1/responses');
+
+  assert.equal(responsesResult.trimmed, true);
+  assert.equal(responses.input[0].output.length, 2518);
+  assert.match(responses.input[0].output, /已省略 17500 字符/);
+  assert.equal(responses.input[1].arguments.length, 2518);
+  assert.match(responses.input[1].arguments, /已省略 17500 字符/);
+  assert.equal(responses.input[2].content, '用户原始指令 ' + big);
+  assert.ok(responses.input.slice(-15).every((item) => item.output === big));
+
+  const chat = { messages: [
+    { role: 'tool', tool_call_id: 'old-tool', content: big },
+    { role: 'assistant', tool_calls: [{ id: 'old-chat-call', type: 'function', function: { name: 'readFile', arguments: big } }] },
+    user('chat user ' + big),
+    ...Array.from({ length: 15 }, (_, i) => ({ role: 'tool', tool_call_id: 'recent-tool-' + i, content: big })),
+  ] };
+  const chatResult = compact.applyToBody(chat, config, '/v1/chat/completions');
+  assert.equal(chatResult.trimmed, true);
+  assert.equal(chat.messages[0].content.length, 2518);
+  assert.match(chat.messages[0].content, /已省略 17500 字符/);
+  assert.equal(chat.messages[1].tool_calls[0].function.arguments.length, 2518);
+  assert.equal(chat.messages[2].content, 'chat user ' + big);
+  assert.ok(chat.messages.slice(-15).every((item) => item.content === big));
+
+  const disabled = { messages: [{ role: 'tool', tool_call_id: 'disabled', content: big }] };
+  const disabledResult = compact.applyToBody(disabled, { ...config, toolOutputTrim: false }, '/v1/chat/completions');
+  assert.equal(disabledResult.trimmed, false);
+  assert.equal(disabled.messages[0].content, big);
+});
+
+test('供应商切换后空白密钥输入保留未保存的草稿值', () => {
+  const editedProvider = { id: 'a', apiKeys: [{ id: 'key-a', value: 'new-secret' }] };
+  const inputValue = '';
+  const existing = editedProvider.apiKeys.find((key) => key.id === 'key-a');
+  const keys = [];
+  if (inputValue) keys.push({ id: existing.id, value: inputValue });
+  else if (existing) keys.push({ id: existing.id, value: existing.value });
+  editedProvider.apiKeys = keys;
+  const normalized = providers.normalizeProviders([editedProvider]);
+  assert.deepEqual(normalized[0].apiKeys, [{ id: 'key-a', value: 'new-secret' }]);
 });
 
 test('供应商历史压缩开关校验与总开关联动', () => {
@@ -283,133 +343,4 @@ test('供应商历史压缩开关校验与总开关联动', () => {
   for (const compactEnabled of ['false', 1, null]) {
     assert.throws(() => providers.normalizeProviders([{ id: 'a', upstream: '', compactEnabled }]), /布尔/);
   }
-});
-
-test('端到端：按供应商选择历史压缩，保存后生效且支持两种协议', { timeout: 30000 }, async (t) => {
-  const { FIELDS, PROMPT } = require('../dist/summary');
-  const seen = [];
-  const upstream = await listen(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString());
-    const summary = body.messages?.[0]?.content === PROMPT || body.instructions === PROMPT;
-    seen.push({ body, summary });
-    res.setHeader('content-type', 'application/json');
-    let text = 'ok';
-    if (summary) {
-      const payload = JSON.parse(body.messages?.at(-1)?.content || body.input.at(-1).content[0].text);
-      text = JSON.stringify(Object.fromEntries(FIELDS.map((key) => [key, key === 'decisions' ? ['使用 PostgreSQL [' + payload.messages.at(-1).source + ']'] : []])));
-    }
-    res.end(JSON.stringify(req.url === '/v1/responses'
-      ? { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }] }
-      : { choices: [{ message: { content: text }, finish_reason: 'stop' }] }));
-  });
-  const port = await freePort();
-  const root = 'http://127.0.0.1:' + upstream.address().port;
-  const rt = runtime({ port, providers: [{ id: 'a', upstream: root, compactEnabled: true }, { id: 'b', upstream: root, compactEnabled: false }], defaultProviderId: 'b', compactEnabled: true, compactMaxTurns: 20, compactKeepTail: 15 });
-  t.after(async () => { rt.stop(); await new Promise((resolve) => upstream.close(resolve)); });
-  await rt.call('ui.start');
-  for (const autoSummary of [false, true]) {
-    await rt.call('ui.saveConfig', { compactAutoSummary: autoSummary });
-    for (const [endpoint, field] of [['chat/completions', 'messages'], ['responses', 'input']]) {
-      const original = { model: 'b', [field]: history(40) };
-      let count = seen.filter((entry) => entry.summary).length;
-      assert.equal((await post(port, '/p/b/v1/' + endpoint, original)).status, 200);
-      assert.deepEqual(seen.at(-1).body, original);
-      assert.equal((await post(port, '/v1/' + endpoint, original)).status, 200);
-      assert.deepEqual(seen.at(-1).body, original);
-      assert.equal(seen.filter((entry) => entry.summary).length, count);
-      const results = await Promise.all([
-        post(port, '/p/a/v1/' + endpoint, { ...original, model: 'a' }),
-        post(port, '/p/b/v1/' + endpoint, original),
-      ]);
-      assert.ok(results.every((result) => result.status === 200));
-      const main = seen.filter((entry) => !entry.summary && entry.body.model === 'a').at(-1).body;
-      assert.ok(main[field].length <= 20);
-      assert.deepEqual(main[field].slice(-15), original[field].slice(-15));
-      assert.deepEqual(seen.filter((entry) => !entry.summary && entry.body.model === 'b').at(-1).body, original);
-      count = seen.filter((entry) => entry.summary).length - count;
-      assert.equal(count > 0, autoSummary);
-    }
-  }
-  const state = await rt.call('ui.getState');
-  const changed = state.config.providers.map((p) => ({ ...p, compactEnabled: p.id === 'b' }));
-  const saved = await rt.call('ui.saveConfig', { providers: changed });
-  assert.deepEqual(saved.config.providers.map((p) => p.compactEnabled), [false, true]);
-  let original = { model: 'after-save', messages: history(40) };
-  let count = seen.filter((entry) => entry.summary).length;
-  assert.equal((await post(port, '/p/a/v1/chat/completions', original)).status, 200);
-  assert.deepEqual(seen.at(-1).body, original);
-  assert.equal(seen.filter((entry) => entry.summary).length, count);
-  assert.equal((await post(port, '/v1/chat/completions', original)).status, 200);
-  assert.ok(seen.at(-1).body.messages.length <= 20);
-  await rt.call('ui.saveConfig', { compactEnabled: false });
-  count = seen.filter((entry) => entry.summary).length;
-  assert.equal((await post(port, '/v1/chat/completions', original)).status, 200);
-  assert.deepEqual(seen.at(-1).body, original);
-  assert.equal(seen.filter((entry) => entry.summary).length, count);
-  const reloaded = runtime({ ...saved.config, port: await freePort() });
-  t.after(() => reloaded.stop());
-  const restored = await reloaded.call('ui.getState');
-  assert.deepEqual(restored.config.providers.map((p) => p.compactEnabled), [false, true]);
-});
-
-test('端到端：Chat 与 Responses 原生摘要、增量缓存、上游失败保护', { timeout: 30000 }, async (t) => {
-  const { FIELDS, PROMPT } = require('../dist/summary');
-  const seen = [];
-  let failure = false;
-  const upstream = await listen(async (req, res) => {
-    if (req.method === 'GET') { res.end(JSON.stringify({ data: [] })); return; }
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString());
-    const summary = body.messages?.[0]?.content === PROMPT || body.instructions === PROMPT;
-    seen.push({ url: req.url, headers: req.headers, body, summary });
-    res.setHeader('content-type', 'application/json');
-    if (summary) {
-      if (failure) { res.statusCode = 503; res.end('{"error":"temporarily unavailable"}'); return; }
-      const payload = JSON.parse(body.messages?.at(-1)?.content || body.input.at(-1).content[0].text);
-      const reference = '[' + payload.messages.at(-1).source + ']';
-      const ledger = Object.fromEntries(FIELDS.map((key) => [key, key === 'decisions' ? ['保留 PostgreSQL ' + reference] : []]));
-      if (req.url === '/v1/responses') res.end(JSON.stringify({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(ledger) }] }] }));
-      else res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(ledger) }, finish_reason: 'stop' }] }));
-      return;
-    }
-    res.end(JSON.stringify({ id: 'main-completion', choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }));
-  });
-  const port = await freePort();
-  const rt = runtime({ port, upstream: 'http://127.0.0.1:' + upstream.address().port, token: 'fixture-secret', profile: 'codex', compactEnabled: true, compactAutoSummary: true, compactMaxTurns: 20, compactKeepTail: 15 });
-  t.after(async () => { rt.stop(); await new Promise((resolve) => upstream.close(resolve)); });
-  await rt.call('ui.start');
-  const messages = [{ role: 'system', content: '原始规则' }, ...history(40)];
-  const request = { model: 'fixture-model', messages };
-  assert.equal((await post(port, '/v1/chat/completions', request)).status, 200);
-  const first = seen.filter((entry) => entry.summary);
-  assert.equal(first.length, 2);
-  assert.ok(first.every((entry) => entry.body.model === request.model && entry.url === '/v1/chat/completions'));
-  assert.ok(first.every((entry) => entry.headers.authorization === 'Bearer fixture-secret' && /codex_cli_rs/.test(entry.headers['user-agent'])));
-  assert.match(seen.at(-1).body.messages[1].content, /PostgreSQL/);
-  assert.deepEqual(seen.at(-1).body.messages.slice(2), messages.slice(-15));
-  assert.equal((await post(port, '/v1/chat/completions', request)).status, 200);
-  assert.equal(seen.filter((entry) => entry.summary).length, first.length);
-  request.messages.push({ role: 'user', content: '新增消息' });
-  assert.equal((await post(port, '/v1/chat/completions', request)).status, 200);
-  const incremental = seen.filter((entry) => entry.summary).at(-1);
-  const incrementalPayload = JSON.parse(incremental.body.messages.at(-1).content);
-  assert.equal(incrementalPayload.messages.length, 1);
-  assert.equal(incrementalPayload.messages[0].source, 'm26');
-  assert.ok(incrementalPayload.previous.decisions.length > 0);
-  assert.equal((await post(port, '/v1/responses', { model: 'fixture-model', input: history(40) })).status, 200);
-  assert.equal(seen.at(-1).url, '/v1/responses');
-  assert.match(seen.at(-1).body.input[0].content[0].text, /PostgreSQL/);
-  assert.deepEqual(seen.at(-1).body.input.slice(1), history(40).slice(-15));
-  assert.ok(seen.filter((entry) => entry.summary && entry.url === '/v1/responses').every((entry) => entry.body.store === false));
-  failure = true;
-  const mains = seen.filter((entry) => !entry.summary).length;
-  const failed = await post(port, '/v1/chat/completions', { model: 'new-model', messages });
-  assert.equal(failed.status, 200);
-  assert.equal(seen.filter((entry) => !entry.summary).length, mains + 1);
-  assert.match(seen.at(-1).body.messages[1].content, /较早历史摘录/);
-  failure = false;
-  assert.equal((await post(port, '/v1/chat/completions', { model: 'new-model', messages })).status, 200);
 });

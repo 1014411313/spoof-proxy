@@ -4,11 +4,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 class ConfigStore {
-  constructor(dataDir, hostCall, filename = 'config.json') {
+  constructor(dataDir, hostCall, filename = 'config.json', options = {}) {
     if (dataDir && (!path.isAbsolute(dataDir) || /[\r\n]/.test(dataDir))) throw new Error('插件数据目录无效，拒绝保存配置');
     this.file = dataDir ? path.join(dataDir, filename) : null;
     this.hostPath = 'data://' + filename;
     this.hostCall = hostCall;
+    this.validate = typeof options.validate === 'function' ? options.validate : null;
     this.queue = Promise.resolve();
   }
 
@@ -65,8 +66,7 @@ class ConfigStore {
     if (previous !== null) {
       let value;
       try { value = JSON.parse(previous); } catch (_) { throw new Error('磁盘配置已损坏，拒绝覆盖'); }
-      if (!value || typeof value !== 'object' || Array.isArray(value) ||
-        (Object.hasOwn(value, 'providers') && !Array.isArray(value.providers))) throw new Error('磁盘配置格式无效，拒绝覆盖');
+      if (this.validate) this.validate(value);
       if (previous !== content) await this.atomicWrite(this.file + '.bak', previous);
     }
     await this.atomicWrite(this.file, content);
