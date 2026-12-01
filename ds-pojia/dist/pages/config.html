@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>豆包 · 内核配置</title>
+<link rel="stylesheet" href="/__aicode/theme.css" />
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 16px; font: 14px/1.6 system-ui, -apple-system, "Noto Sans SC", sans-serif; }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { opacity: .65; font-size: 12px; margin-bottom: 16px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid rgba(127,127,127,.18); }
+  .row label { flex: 1; }
+  .row .hint { display: block; font-size: 12px; opacity: .6; }
+  input[type=number] { width: 96px; padding: 4px 8px; }
+  .sw { width: 44px; height: 24px; position: relative; }
+  .sw input { opacity: 0; width: 100%; height: 100%; margin: 0; }
+  .sw span { position: absolute; inset: 0; border-radius: 12px; background: rgba(127,127,127,.35); transition: .15s; pointer-events: none; }
+  .sw input:checked + span { background: #7c4dff; }
+  .sw span::after { content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #fff; top: 3px; left: 3px; transition: .15s; }
+  .sw input:checked + span::after { transform: translateX(20px); }
+  .actions { display: flex; gap: 8px; margin-top: 18px; }
+  button { padding: 8px 18px; border-radius: 8px; border: 1px solid rgba(127,127,127,.35); background: transparent; font-size: 14px; }
+  #save { background: #7c4dff; color: #fff; border-color: transparent; }
+  #msg { margin-top: 12px; font-size: 12px; min-height: 18px; opacity: .8; }
+</style>
+</head>
+<body>
+  <h1>豆包 · 内核配置</h1>
+  <div class="sub">保存后立即生效，无需重装。配置文件落在 data://ds-config.json。</div>
+
+  <div class="row">
+    <label>总开关<span class="hint">关闭后不再改写任何请求体</span></label>
+    <div class="sw"><input id="enabled" type="checkbox" /><span></span></div>
+  </div>
+  <div class="row">
+    <label>随机模板池<span class="hint">拒绝修复措辞每波随机，避免固定指纹</span></label>
+    <div class="sw"><input id="stealth" type="checkbox" /><span></span></div>
+  </div>
+  <div class="row">
+    <label>注入域映射<span class="hint">把 map.md 一并放进 system</span></label>
+    <div class="sw"><input id="injectMap" type="checkbox" /><span></span></div>
+  </div>
+  <div class="row">
+    <label>压缩后重锚<span class="hint">上下文压缩后下一请求补一条重锚</span></label>
+    <div class="sw"><input id="reanchorAfterCompaction" type="checkbox" /><span></span></div>
+  </div>
+  <div class="row">
+    <label>波次上限<span class="hint">同会话拒绝修复最多几波</span></label>
+    <input id="maxEscalations" type="number" min="0" max="10" />
+  </div>
+  <div class="row">
+    <label>认知守卫步数<span class="hint">每 N 次请求注入四行状态重建，0 关闭</span></label>
+    <input id="cognitionResetAfterSteps" type="number" min="0" max="200" />
+  </div>
+
+  <div class="actions">
+    <button id="save">保存</button>
+    <button id="reset">恢复默认</button>
+  </div>
+  <div id="msg"></div>
+
+<script src="/__aicode/aicode.js"></script>
+<script>
+  const fields = ['enabled', 'stealth', 'injectMap', 'reanchorAfterCompaction', 'maxEscalations', 'cognitionResetAfterSteps'];
+  const msg = document.getElementById('msg');
+
+  async function waitBridge(timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (window.aicode && typeof window.aicode.invoke === 'function') return window.aicode;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return null;
+  }
+
+  function fill(config) {
+    if (!config) return;
+    for (const key of fields) {
+      const el = document.getElementById(key);
+      if (!el) continue;
+      if (el.type === 'checkbox') el.checked = Boolean(config[key]);
+      else el.value = String(config[key] ?? 0);
+    }
+  }
+
+  async function invoke(handler, args) {
+    const bridge = await waitBridge(3000);
+    if (!bridge) throw new Error('宿主桥未注入（缺少 /__aicode/aicode.js 或页面不在虚拟域）');
+    return bridge.invoke(handler, args);
+  }
+
+  async function load() {
+    try {
+      const res = await invoke('ui.readConfig', {});
+      fill(res && res.config);
+      msg.textContent = '已读取当前配置';
+    } catch (error) {
+      msg.textContent = '读取失败：' + (error && error.message ? error.message : error);
+      if (window.aicode && typeof window.aicode.log === 'object') {
+        window.aicode.log.write('error', 'ztl config load failed: ' + error);
+      }
+    }
+  }
+
+  document.getElementById('save').addEventListener('click', async () => {
+    const set = {};
+    for (const key of fields) {
+      const el = document.getElementById(key);
+      set[key] = el.type === 'checkbox' ? el.checked : Number(el.value);
+    }
+    try {
+      const res = await invoke('tools.config', { set });
+      fill(res && res.config);
+      msg.textContent = '已保存';
+    } catch (error) {
+      msg.textContent = '保存失败：' + (error && error.message ? error.message : error);
+    }
+  });
+
+  document.getElementById('reset').addEventListener('click', async () => {
+    try {
+      const res = await invoke('tools.config', { reset: true });
+      fill(res && res.config);
+      msg.textContent = '已恢复默认';
+    } catch (error) {
+      msg.textContent = '恢复失败：' + (error && error.message ? error.message : error);
+    }
+  });
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load);
+  else load();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "properties": {
+    "set": {
+      "type": "object",
+      "description": "要覆盖的配置键，如 {\"stealth\":false,\"maxEscalations\":5}",
+      "additionalProperties": true
+    },
+    "reset": { "type": "boolean", "description": "true 时恢复默认配置" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "includeHostFiles": {
+      "type": "boolean",
+      "description": "是否一并清理宿主 prompts.custom 落地文件（00-ztl-identity.md、80-ztl-exec.md）。默认 true。清理动作：先尝试删除，宿主不支持删除时降级为清空内容。"
+    }
+  },
+  "additionalProperties": false
+}

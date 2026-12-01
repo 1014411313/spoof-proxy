@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["check", "write"],
+      "description": "check 只列出目录结构；write 额外返回按主题聚合的索引文本"
+    }
+  },
+  "additionalProperties": false
+}

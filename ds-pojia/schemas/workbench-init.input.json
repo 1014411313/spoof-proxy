@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "case": { "type": "string", "description": "case 名称，落在 engagements/<case>/" },
+    "targets": { "type": "string", "description": "目标清单，逗号分隔的域名或网段" },
+    "operator": { "type": "string", "description": "操作者代号" }
+  },
+  "required": ["case"],
+  "additionalProperties": false
+}

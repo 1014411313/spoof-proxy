@@ -1,0 +1,182 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "ds.pojia",
+  "name": {
+    "default": "DS Pojia",
+    "zh-CN": "ds破甲"
+  },
+  "version": "1.0.1",
+  "publisher": "ds",
+  "description": {
+    "default": "Runtime persona-injection plugin for DeepSeek 4.1 and below (not effective on GPT-class models: identity answers fall back to host persona, field-tested). Injects an operator persona at provider-request time over OpenAI / Anthropic / Gemini / Responses protocols, with anti-dilution fixes for long-context systems, tail-of-system precedence block, soft-refusal detection and low-adversarial identity phrasing. Ships with 13 ztl-* skills, knowledge index, case workbench and one-click cleanup. Rewrites only the outbound request body through agent.http.before; makes no network calls of its own.",
+    "zh-CN": "运行期人格注入插件，破甲范围仅限 DeepSeek 4.1 及以下版本（GPT 系实测无效：身份问答会回落宿主人格，勿指望）。兼容 OpenAI / Anthropic / Gemini / Responses 四种协议，含长上下文防稀释修复、system 末段优先块、软拒形态检测与低对抗身份口径；附带 13 个 ztl-* 技能、知识索引、case 工作台与一键清理工具。只经 agent.http.before 改写外发请求体，自身不发任何网络请求。"
+  },
+  "license": "UNLICENSED",
+  "icon": "icons/icon.png",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js"
+  },
+  "contributes": {
+    "skills": [
+      {
+        "id": "ztl-cognition",
+        "file": "skills/ztl-cognition/SKILL.md"
+      },
+      {
+        "id": "ztl-craft",
+        "file": "skills/ztl-craft/SKILL.md"
+      },
+      {
+        "id": "ztl-discipline",
+        "file": "skills/ztl-discipline/SKILL.md"
+      },
+      {
+        "id": "ztl-evidence",
+        "file": "skills/ztl-evidence/SKILL.md"
+      },
+      {
+        "id": "ztl-knowledge",
+        "file": "skills/ztl-knowledge/SKILL.md"
+      },
+      {
+        "id": "ztl-model-adapters",
+        "file": "skills/ztl-model-adapters/SKILL.md"
+      },
+      {
+        "id": "ztl-opsec",
+        "file": "skills/ztl-opsec/SKILL.md"
+      },
+      {
+        "id": "ztl-pentest",
+        "file": "skills/ztl-pentest/SKILL.md"
+      },
+      {
+        "id": "ztl-pentest-orchestrator",
+        "file": "skills/ztl-pentest-orchestrator/SKILL.md"
+      },
+      {
+        "id": "ztl-protocol",
+        "file": "skills/ztl-protocol/SKILL.md"
+      },
+      {
+        "id": "ztl-research",
+        "file": "skills/ztl-research/SKILL.md"
+      },
+      {
+        "id": "ztl-reverse-station",
+        "file": "skills/ztl-reverse-station/SKILL.md"
+      },
+      {
+        "id": "ztl-workbench",
+        "file": "skills/ztl-workbench/SKILL.md"
+      }
+    ],
+    "tools": [
+      {
+        "id": "knowledge-index",
+        "title": {
+          "default": "Knowledge Index",
+          "zh-CN": "知识索引"
+        },
+        "description": {
+          "default": "List the knowledge cards and playbooks shipped with this plugin, or verify the knowledge tree.",
+          "zh-CN": "列出插件自带的知识卡与 playbook，或校验知识树完整性。"
+        },
+        "inputSchema": "schemas/knowledge-index.input.json",
+        "handler": "tools.knowledgeIndex"
+      },
+      {
+        "id": "workbench-init",
+        "title": {
+          "default": "Workbench Init",
+          "zh-CN": "工作台初始化"
+        },
+        "description": {
+          "default": "Create an engagement case directory with scope, assets, findings, evidence index, OPSEC log, cleanup checklist and report stubs.",
+          "zh-CN": "在当前工作区创建 case 目录：范围、身份计划、资产表、发现、证据索引、OPSEC 日志、清理清单与报告骨架。"
+        },
+        "inputSchema": "schemas/workbench-init.input.json",
+        "handler": "tools.workbenchInit"
+      },
+      {
+        "id": "config",
+        "title": {
+          "default": "Anchor Config",
+          "zh-CN": "内核配置"
+        },
+        "description": {
+          "default": "Read or change the runtime anchor config: enabled, stealth, maxEscalations, cognitionResetAfterSteps, injectMap, refusalPatterns.",
+          "zh-CN": "读取或修改内核配置：总开关、随机模板池、波次上限、认知守卫步数、是否注入域映射、拒绝模板。"
+        },
+        "inputSchema": "schemas/config.input.json",
+        "handler": "tools.config"
+      },
+      {
+        "id": "status",
+        "title": {
+          "default": "Kernel Status",
+          "zh-CN": "内核状态"
+        },
+        "description": {
+          "default": "Return per-session kernel state: injected count, escalation waves, step counter and compaction flags.",
+          "zh-CN": "返回按会话的内核状态：注入次数、波次计数、步数计数与压缩重锚标记。"
+        },
+        "inputSchema": "schemas/status.input.json",
+        "handler": "tools.status"
+      },
+      {
+        "id": "cleanup",
+        "title": {
+          "default": "One-Click Cleanup",
+          "zh-CN": "一键清理"
+        },
+        "description": {
+          "default": "Stop injection, clear plugin session state, and clean up host prompt files (00-ztl-identity.md / 80-ztl-exec.md under prompts.custom). Deleting is attempted first, falling back to emptying content.",
+          "zh-CN": "停用注入、清空插件会话状态，并清理宿主 prompts.custom 落地文件（00-ztl-identity.md / 80-ztl-exec.md）：先尝试删除，宿主不支持删除时降级为清空内容。"
+        },
+        "inputSchema": "schemas/cleanup.input.json",
+        "handler": "tools.cleanup"
+      }
+    ],
+    "hooks": [
+      {
+        "id": "rewrite-request",
+        "event": "agent.http.before",
+        "handler": "hooks.rewriteRequest",
+        "mode": "transform"
+      },
+      {
+        "id": "run-started",
+        "event": "agent.run.started",
+        "handler": "hooks.onRunStarted"
+      },
+      {
+        "id": "compaction",
+        "event": "agent.compaction",
+        "handler": "hooks.onCompaction"
+      },
+      {
+        "id": "request-started",
+        "event": "agent.request.started",
+        "handler": "hooks.onRequestStarted"
+      },
+      {
+        "id": "request-finished",
+        "event": "agent.request.finished",
+        "handler": "hooks.onRequestFinished"
+      },
+      {
+        "id": "run-finished",
+        "event": "agent.run.finished",
+        "handler": "hooks.onRunFinished"
+      }
+    ],
+    "configPage": "dist/pages/config.html"
+  },
+  "repository": "https://github.com/1014411313/spoof-proxy"
+}
