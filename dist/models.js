@@ -18,6 +18,11 @@ class ModelCatalog {
     })).digest('hex');
   }
 
+  cached(cfg) {
+    const cached = this.cache.get(this.fingerprint(cfg));
+    return cached && Date.now() - cached.updatedAt < (cached.partial ? 15000 : this.ttl) ? cached : null;
+  }
+
   async load(cfg, force = false) {
     const fingerprint = this.fingerprint(cfg);
     const cached = this.cache.get(fingerprint);
@@ -58,8 +63,13 @@ class ModelCatalog {
   }
 
   async choose(cfg, model, sessionId) {
+    return (await this.chooseKey(cfg, model, sessionId))?.value || '';
+  }
+
+  async chooseKey(cfg, model, sessionId) {
     const keys = cfg.apiKeys || [];
-    if (keys.length <= 1) return keys[0]?.value || '';
+    if (!keys.length) return { id: 'anonymous', value: '' };
+    if (keys.length === 1) return keys[0];
     if (typeof model !== 'string' || !model) throw Object.assign(new Error('多密钥请求需要 model 字段'), { statusCode: 400 });
     let catalog = await this.load(cfg);
     let entry = catalog.models.find((m) => m.id === model);
@@ -67,17 +77,22 @@ class ModelCatalog {
       catalog = await this.load(cfg, true);
       entry = catalog.models.find((m) => m.id === model);
     }
-    if (!entry) throw Object.assign(new Error(catalog.partial ? '部分密钥模型获取失败，无法确认该模型的可用密钥，请刷新模型' : '当前供应商的密钥未提供此模型'), { statusCode: catalog.partial ? 503 : 400 });
-    const eligible = keys.filter((key) => entry.keyIds.includes(key.id));
+    return this.chooseKeyFromCatalog(cfg, model, sessionId, catalog, entry);
+  }
+
+  chooseKeyFromCatalog(cfg, model, sessionId, catalog, entry = catalog?.models.find((item) => item.id === model)) {
+    if (!entry) throw Object.assign(new Error(catalog?.partial ? '部分密钥模型获取失败，无法确认该模型的可用密钥，请刷新模型' : '当前供应商的密钥未提供此模型'), { statusCode: catalog?.partial ? 503 : 400 });
+    const eligible = (cfg.apiKeys || []).filter((key) => entry.keyIds.includes(key.id));
+    if (!eligible.length) throw Object.assign(new Error('当前供应商没有可用密钥提供此模型'), { statusCode: 503 });
     if (sessionId) {
       const hash = crypto.createHash('sha256').update(String(sessionId)).digest().readUInt32BE(0);
-      return eligible[hash % eligible.length].value;
+      return eligible[hash % eligible.length];
     }
     const cursorId = cfg.id + ':' + model;
     const index = (this.cursors.get(cursorId) || 0) % eligible.length;
     if (this.cursors.size >= 4096) this.cursors.clear();
     this.cursors.set(cursorId, (index + 1) % eligible.length);
-    return eligible[index].value;
+    return eligible[index];
   }
 }
 

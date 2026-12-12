@@ -5,6 +5,8 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
 const path = require('node:path');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const compact = require('../dist/compact');
 const providers = require('../dist/providers');
 
@@ -38,6 +40,49 @@ test('工具调用与结果成组保留，不被拆开', () => {
     const kept = [call, ...outputs].filter((item) => result.items.includes(item)).length;
     assert.ok(kept === 0 || kept === 3, `tail=${tail} 保留 ${kept} 条`);
   }
+});
+
+test('孤儿工具输出不会成为保留段首条', () => {
+  const orphan = { role: 'tool', tool_call_id: 'missing', content: 'orphan' };
+  const result = compact.compactItems([...history(21), orphan, ...history(69)], settings, 'chat');
+  assert.equal(result.folded, true);
+  assert.equal(result.items.includes(orphan), false);
+  assert.notEqual(result.items[1].role, 'tool');
+});
+
+test('缺 id 的工具调用与连续输出同进同出', () => {
+  const call = { role: 'assistant', tool_calls: [{ function: { name: 'anonymous' } }] };
+  const outputs = [{ role: 'tool', content: 'A' }, { role: 'tool', tool_call_id: 'unknown', content: 'B' }];
+  for (const tail of [60, 61, 62, 63, 64]) {
+    const result = compact.compactItems([...history(30), call, ...outputs, ...history(tail)], settings, 'chat');
+    const kept = [call, ...outputs].filter((item) => result.items.includes(item)).length;
+    assert.ok(kept === 0 || kept === 3, `tail=${tail} 保留 ${kept} 条`);
+  }
+
+  const responseCall = { type: 'custom_tool_call', name: 'anonymous', arguments: '{}' };
+  const responseOutput = { type: 'custom_tool_call_output', output: 'ok' };
+  const responses = compact.compactItems([...history(30), responseCall, responseOutput, ...history(62)], settings, 'responses');
+  const responseKept = [responseCall, responseOutput].filter((item) => responses.items.includes(item)).length;
+  assert.ok(responseKept === 0 || responseKept === 2);
+});
+
+test('重复 call_id 按每次出现配对且不锁死两组之间', () => {
+  const first = [
+    { role: 'assistant', tool_calls: [{ id: 'same', function: { name: 'first' } }] },
+    { role: 'tool', tool_call_id: 'same', content: 'first output' },
+  ];
+  const second = [
+    { role: 'assistant', tool_calls: [{ id: 'same', function: { name: 'second' } }] },
+    { role: 'tool', tool_call_id: 'same', content: 'second output' },
+  ];
+  const result = compact.compactItems(
+    [...history(30), ...first, ...history(10), ...second, ...history(27)],
+    { maxTurns: 60, keepTail: 40, handoff: '' }, 'chat');
+  assert.equal(result.folded, true);
+  assert.ok(result.after <= 60);
+  assert.equal(result.items.includes(first[0]), false);
+  assert.equal(result.items.includes(first[1]), false, '第一组不能只留下孤儿输出');
+  assert.ok(second.every((item) => result.items.includes(item)), '第二组应完整保留');
 });
 
 test('Responses 的推理、函数调用与结果一起裁剪', () => {
@@ -78,10 +123,10 @@ test('只处理 chat / responses 路径，服务端续接与条目引用原样�
   assert.equal(compact.applyToBody(body, { compactEnabled: false }, '/v1/chat/completions').folded, false);
   assert.equal(body.messages.length, 200);
   const resumed = { input: history(200), previous_response_id: 'r1' };
-  assert.equal(compact.applyToBody(resumed, { compactEnabled: true }, '/v1/responses').folded, false);
+  assert.equal(compact.applyToBody(resumed, { compactEnabled: true, proxyCompact: true }, '/v1/responses').folded, false);
   assert.equal(resumed.input.length, 200);
   const referenced = { input: [{ type: 'item_reference', id: 'x' }] };
-  assert.equal(compact.applyToBody(referenced, { compactEnabled: true }, '/v1/responses').folded, false);
+  assert.equal(compact.applyToBody(referenced, { compactEnabled: true, proxyCompact: true }, '/v1/responses').folded, false);
 });
 
 test('设置越界时收敛到合法区间', () => {
@@ -89,6 +134,90 @@ test('设置越界时收敛到合法区间', () => {
   assert.equal(compact.settingsOf({ compactMaxTurns: 500 }).maxTurns, 99);
   assert.equal(compact.settingsOf({ compactKeepTail: 1 }).keepTail, 6);
   assert.equal(compact.settingsOf({ compactHandoff: 'x'.repeat(9000) }).handoff.length, 8192);
+});
+
+test('原生压缩确认重置会话轮数并避免同轮乱序和重复计数', { timeout: 15000 }, async (t) => {
+  const port = await freePort();
+  const rt = runtime({ port, providers: [], defaultProviderId: '', autoStart: false });
+  t.after(() => rt.stop());
+  rt.files.set('data://runtime-compaction.json', JSON.stringify({
+    version: 1,
+    sessions: { s: { rounds: 8, preservedField: 'keep' } },
+    processedRuns: [],
+  }));
+  const finished = (runId, status) => rt.call('hooks.compactionRunFinished', { sessionId: 's', runId, status });
+  const confirmed = (runId) => rt.call('hooks.compactionConfirmed', { sessionId: 's', runId, compacted: true });
+  const rounds = () => JSON.parse(rt.files.get('data://runtime-compaction.json')).sessions.s.rounds;
+
+  await finished('compact-run', 'success');
+  assert.equal(rounds(), 9);
+  await confirmed('compact-run');
+  assert.equal(rounds(), 0);
+  await finished('compact-run', 'success');
+  assert.equal(rounds(), 0);
+  assert.equal(JSON.parse(rt.files.get('data://runtime-compaction.json')).sessions.s.preservedField, 'keep');
+
+  await finished('next-run', 'success');
+  assert.equal(rounds(), 1);
+  await finished('next-run', 'success');
+  assert.equal(rounds(), 1);
+  await finished('failed-run', 'error');
+  assert.equal(rounds(), 1);
+
+  await confirmed('out-of-order-run');
+  await finished('out-of-order-run', 'success');
+  assert.equal(rounds(), 0);
+  await finished('after-compaction', 'success');
+  assert.equal(rounds(), 1);
+});
+
+test('原生压缩runId按session记录、对外返回且缺失确认runId清空标记', { timeout: 15000 }, async (t) => {
+  const port = await freePort();
+  const rt = runtime({ port, providers: [], defaultProviderId: '', autoStart: false });
+  t.after(() => rt.stop());
+
+  await rt.call('hooks.compactionRunFinished', { sessionId: 'alpha', runId: 'alpha-run', status: 'success' });
+  await rt.call('hooks.compactionRunFinished', { sessionId: 'beta', runId: 'beta-run', status: 'success' });
+  assert.equal((await rt.call('ui.getState', { sessionId: 'alpha' })).compaction.lastRunId, 'alpha-run');
+  assert.equal((await rt.call('ui.getState', { sessionId: 'beta' })).compaction.lastRunId, 'beta-run');
+
+  await rt.call('overlay.message', { type: 'ready' });
+  await rt.call('hooks.compactionConfirmed', { sessionId: 'alpha', runId: 'alpha-run', compacted: true });
+  assert.equal((await rt.call('ui.getState', { sessionId: 'alpha' })).compaction.lastConfirmedRunId, 'alpha-run');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const statusEvent = rt.events.findLast((event) => event.name === 'proxy.status.changed');
+  assert.equal(statusEvent.payload.compaction.lastRunId, 'alpha-run');
+  assert.equal(statusEvent.payload.compaction.lastConfirmedRunId, 'alpha-run');
+  const overlayState = rt.overlayCalls.findLast((call) => call.method === 'host.overlay.postMessage' && call.params.payload?.type === 'state');
+  assert.equal(overlayState.params.payload.payload.compaction.lastConfirmedRunId, 'alpha-run');
+  assert.equal((await rt.call('ui.getState', { sessionId: 'beta' })).compaction.lastConfirmedRunId, null);
+  const saved = JSON.parse(rt.files.get('data://runtime-compaction.json'));
+  assert.equal(saved.sessions.alpha.lastRunId, 'alpha-run');
+  assert.equal(saved.sessions.alpha.lastConfirmedRunId, 'alpha-run');
+
+  await rt.call('hooks.compactionConfirmed', { sessionId: 'alpha', compacted: true });
+  assert.equal((await rt.call('ui.getState', { sessionId: 'alpha' })).compaction.lastConfirmedRunId, null);
+});
+
+test('原生压缩阈值兼容旧配置、校验边界并动态更新状态', { timeout: 15000 }, async (t) => {
+  const port = await freePort();
+  const rt = runtime({ port, providers: [], defaultProviderId: '', autoStart: false });
+  t.after(() => rt.stop());
+
+  assert.equal((await rt.call('ui.getState')).compaction.threshold, 100);
+  for (const nativeCompactInterval of [1, 1000]) {
+    await rt.call('tools.config', { nativeCompactInterval });
+    assert.equal((await rt.call('ui.getState')).compaction.threshold, nativeCompactInterval);
+    assert.equal(rt.files.get('data://config.json') && JSON.parse(rt.files.get('data://config.json')).nativeCompactInterval, nativeCompactInterval);
+  }
+  for (const nativeCompactInterval of [0, 1001, 1.5, '100']) {
+    await assert.rejects(rt.call('tools.config', { nativeCompactInterval }), /原生压缩轮数阈值/);
+  }
+  const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '../schemas/proxy_config.input.json'), 'utf8'));
+  assert.deepEqual(schema.properties.nativeCompactInterval, {
+    type: 'integer', minimum: 1, maximum: 1000,
+    description: '原生压缩轮数阈值；达阈值后由活跃浮层发送 /compress 并在确认后重置计数',
+  });
 });
 
 async function listen(handler) {
@@ -113,7 +242,11 @@ function runtime(stored, options = {}) {
   let seq = 0;
   const files = new Map([['data://config.json', JSON.stringify(stored)]]);
   const lines = readline.createInterface({ input: child.stdout });
-  const send = (msg) => child.stdin.write(JSON.stringify(msg) + '\n');
+  const send = (msg) => {
+    if (!child.stdin.writable) return;
+    try { child.stdin.write(JSON.stringify(msg) + '\n'); } catch (_) {}
+  };
+  child.stdin.on('error', (error) => { if (error.code !== 'EPIPE') throw error; });
   lines.on('line', (line) => {
     let msg;
     try { msg = JSON.parse(line); } catch { return; }
@@ -160,6 +293,33 @@ function post(port, route, payload) {
     req.end(body);
   });
 }
+
+test('悬浮窗从运行时 compaction.sessionId 回退读取当前会话', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../pages/overlay.html'), 'utf8');
+  const source = html.match(/async function currentSessionId\(\)\{[^}]+\}/)?.[0];
+  assert.ok(source);
+  const resolveSession = (activeSessionId, state) => vm.runInNewContext('('+source+')()', { activeSessionId, state });
+  assert.equal(await resolveSession(null, { compaction: { sessionId: 'runtime-session' } }), 'runtime-session');
+  assert.equal(await resolveSession(null, { sessionId: 'bound-session', compaction: { sessionId: 'runtime-session' } }), 'bound-session');
+  assert.equal(await resolveSession('active-session', { sessionId: 'bound-session' }), 'active-session');
+  assert.equal(await resolveSession(null, { compaction: { sessionId: null } }), null);
+});
+
+test('从聊天页传入的 sessionId 绑定到浮层状态和默认会话查询', { timeout: 15000 }, async (t) => {
+  const port = await freePort();
+  const rt = runtime({ port, providers: [{ id: 'a', upstream: 'http://127.0.0.1:1', apiKeys: [{ id: 'k', value: 'fixture' }], nativeCompact: true }], defaultProviderId: 'a', autoStart: false });
+  t.after(() => rt.stop());
+  await rt.call('ui.overlay.toggle', { sessionId: 'chat-current-session' });
+  const state = await rt.call('ui.getState');
+  assert.equal(state.sessionId, 'chat-current-session');
+  assert.equal(state.compaction.sessionId, 'chat-current-session');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const pushed = rt.overlayCalls.filter(call => call.method === 'host.overlay.postMessage').at(-1);
+  assert.equal(pushed.params.payload.payload.sessionId, 'chat-current-session');
+  await rt.call('hooks.boot', { sessionId: 'chat-next-session' });
+  const nextState = await rt.call('ui.getState');
+  assert.equal(nextState.sessionId, 'chat-next-session');
+});
 
 test('系统浮层可创建、贴边面板接收实时状态事件并可关闭', { timeout: 15000 }, async (t) => {
   const port = await freePort();
@@ -272,6 +432,7 @@ test('工具输出与参数仅截断较早历史，关闭开关或处理用户�
   const big = 'X'.repeat(20000);
   const config = {
     compactEnabled: true,
+    proxyCompact: true,
     compactMaxTurns: 85,
     compactKeepTail: 70,
     toolOutputTrim: true,
@@ -314,6 +475,66 @@ test('工具输出与参数仅截断较早历史，关闭开关或处理用户�
   assert.equal(disabled.messages[0].content, big);
 });
 
+test('2000 字符预算下动态分配 head/tail，边界不重叠且省略量为正', () => {
+  const settings = { chars: 2000, head: 1500, tail: 1000 };
+  for (const length of [2001, 2500, 5000]) {
+    const source = '0123456789'.repeat(Math.ceil(length / 10)).slice(0, length);
+    const trimmed = compact.trimText(source, settings);
+    const marker = /\n…\[已省略 (\d+) 字符\]…\n/.exec(trimmed);
+    assert.ok(marker, `length=${length} 应有省略标记`);
+    const head = trimmed.slice(0, marker.index);
+    const tail = trimmed.slice(marker.index + marker[0].length);
+    const omitted = Number(marker[1]);
+    assert.ok(omitted > 0, `length=${length} 省略量应大于 0`);
+    assert.ok(trimmed.length <= settings.chars, `length=${length} 超出预算`);
+    assert.equal(head, source.slice(0, head.length));
+    assert.equal(tail, source.slice(source.length - tail.length));
+    assert.equal(head.length + tail.length + omitted, source.length, `length=${length} head/tail 不得重叠`);
+  }
+
+  const source = 'x'.repeat(5000);
+  const custom = compact.trimText(source, { chars: 2000, head: 1800, tail: 800 });
+  const marker = /\n…\[已省略 (\d+) 字符\]…\n/.exec(custom);
+  assert.ok(marker);
+  assert.ok(custom.length <= 2000);
+  const customHead = custom.slice(0, marker.index);
+  const customTail = custom.slice(marker.index + marker[0].length);
+  assert.ok(customHead.length <= 1800);
+  assert.ok(customTail.length <= 800);
+  assert.equal(customHead, source.slice(0, customHead.length));
+  assert.equal(customTail, source.slice(-customTail.length));
+  assert.equal(customHead.length + customTail.length + Number(marker[1]), source.length);
+});
+
+test('低阈值下截断幂等，不重复计数或改写省略量', () => {
+  const config = { compactEnabled: true, toolOutputTrim: true, toolOutputTrimChars: 2000, toolOutputKeepRecent: 0 };
+  const body = { messages: [{ role: 'tool', tool_call_id: 'c', content: 'X'.repeat(5000) }] };
+  const first = compact.applyToBody(body, config, '/v1/chat/completions');
+  const trimmed = body.messages[0].content;
+  assert.equal(first.trimmed, true);
+  assert.equal(trimmed.length, 2000);
+  assert.match(trimmed, /已省略 [1-9]\d* 字符/);
+
+  const second = compact.applyToBody(body, config, '/v1/chat/completions');
+  assert.equal(second.trimmed, false);
+  assert.equal(body.messages[0].content, trimmed);
+  assert.match(body.messages[0].content, /已省略 [1-9]\d* 字符/);
+});
+
+test('正文中间伪造省略标记不能绕过截断', () => {
+  const config = { compactEnabled: true, toolOutputTrim: true, toolOutputTrimChars: 2000, toolOutputKeepRecent: 0 };
+  const forged = 'A'.repeat(800) + '\n…[已省略 999 字符]…\n' + 'B'.repeat(4200);
+  const body = { messages: [{ role: 'tool', tool_call_id: 'c', content: forged }] };
+  const result = compact.applyToBody(body, config, '/v1/chat/completions');
+  assert.equal(result.trimmed, true);
+  const trimmed = body.messages[0].content;
+  const marker = /已省略 (\d+) 字符/.exec(trimmed);
+  assert.ok(marker);
+  assert.ok(trimmed.length <= 2000);
+  assert.ok(Number(marker[1]) > 0);
+  assert.equal(trimmed.slice(0, marker.index), forged.slice(0, marker.index));
+});
+
 test('供应商切换后空白密钥输入保留未保存的草稿值', () => {
   const editedProvider = { id: 'a', apiKeys: [{ id: 'key-a', value: 'new-secret' }] };
   const inputValue = '';
@@ -326,21 +547,157 @@ test('供应商切换后空白密钥输入保留未保存的草稿值', () => {
   assert.deepEqual(normalized[0].apiKeys, [{ id: 'key-a', value: 'new-secret' }]);
 });
 
-test('供应商历史压缩开关校验与总开关联动', () => {
+test('供应商能力按供应商粒度统一，同供应商不同模型一致且供应商间隔离', () => {
   const normalized = providers.normalizeProviders([
-    { id: 'a', upstream: '', compactEnabled: true },
-    { id: 'b', upstream: '', compactEnabled: false },
-    { id: 'c', upstream: '' },
+    { id: 'a', upstream: '', nativeCompact: true, continueInNewSession: false, compactEnabled: true, proxyCompact: true },
+    { id: 'b', upstream: '', nativeCompact: false, continueInNewSession: true, compactEnabled: false, proxyCompact: false },
   ]);
-  assert.deepEqual(normalized.map((p) => p.compactEnabled), [true, false, false]);
-  for (const global of [true, false]) {
-    const config = { providers: normalized, defaultProviderId: 'b', compactEnabled: global };
-    for (const p of normalized) {
-      assert.equal(providers.routeRequest(config, '/p/' + p.id + '/v1/responses').config.compactEnabled, global && p.compactEnabled);
+  assert.deepEqual(normalized.map(({ nativeCompact, continueInNewSession, proxyCompact }) => ({ nativeCompact, continueInNewSession, proxyCompact })), [
+    { nativeCompact: true, continueInNewSession: false, proxyCompact: true },
+    { nativeCompact: false, continueInNewSession: true, proxyCompact: false },
+  ]);
+  const config = { providers: normalized, defaultProviderId: 'a', compactEnabled: true };
+  const routeA = providers.routeRequest(config, '/p/a/v1/chat/completions').config;
+  const routeB = providers.routeRequest(config, '/p/b/v1/chat/completions').config;
+  for (const modelId of ['model-one', 'model-two']) {
+    assert.equal(routeA.nativeCompact, true, modelId);
+    assert.equal(routeA.continueInNewSession, false, modelId);
+    assert.equal(routeA.proxyCompact, true, modelId);
+    assert.equal(routeA.compactEnabled, true, modelId);
+    assert.equal(routeB.nativeCompact, false, modelId);
+    assert.equal(routeB.continueInNewSession, true, modelId);
+    assert.equal(routeB.proxyCompact, false, modelId);
+    assert.equal(routeB.compactEnabled, true, modelId);
+  }
+});
+
+test('供应商能力默认关闭、严格校验并在省略字段时沿用旧值', () => {
+  const defaults = providers.normalizeProviders([{ id: 'new', upstream: '' }]);
+  assert.equal(defaults[0].nativeCompact, false);
+  assert.equal(defaults[0].continueInNewSession, false);
+  assert.equal(defaults[0].compactEnabled, false);
+
+  const old = [{ id: 'legacy', upstream: '', apiKeys: [], nativeCompact: true, continueInNewSession: true, compactEnabled: true }];
+  const updated = providers.normalizeProviders([{ id: 'legacy', upstream: '' }], old);
+  assert.equal(updated[0].nativeCompact, true);
+  assert.equal(updated[0].continueInNewSession, true);
+  assert.equal(updated[0].compactEnabled, true);
+  for (const field of ['nativeCompact', 'continueInNewSession', 'compactEnabled']) {
+    for (const invalid of ['false', 1, null]) {
+      assert.throws(() => providers.normalizeProviders([{ id: 'a', upstream: '', [field]: invalid }]), /布尔/);
     }
-    assert.equal(providers.routeRequest(config, '/v1/responses').config.compactEnabled, false);
   }
-  for (const compactEnabled of ['false', 1, null]) {
-    assert.throws(() => providers.normalizeProviders([{ id: 'a', upstream: '', compactEnabled }]), /布尔/);
+  const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '../schemas/proxy_config.input.json'), 'utf8'));
+  const fields = schema.properties.providers.items.properties;
+  for (const field of ['nativeCompact', 'continueInNewSession']) assert.equal(fields[field].type, 'boolean');
+});
+
+test('旧 modelFeatures 真值和假值只保留数据，不覆盖供应商开关', { timeout: 15000 }, async (t) => {
+  const prior = [{ id: 'legacy', upstream: '', apiKeys: [], nativeCompact: false, continueInNewSession: true, compactEnabled: true,
+    modelFeatures: { trueModel: { nativeCompact: true, continueInNewSession: false, proxyCompact: false }, falseModel: { nativeCompact: false, continueInNewSession: true, proxyCompact: true } } }];
+  const updated = providers.normalizeProviders([{ id: 'legacy', upstream: '' }], prior)[0];
+  assert.equal(updated.nativeCompact, false);
+  assert.equal(updated.continueInNewSession, true);
+  assert.equal(updated.compactEnabled, true);
+  assert.deepEqual(updated.modelFeatures, prior[0].modelFeatures);
+  assert.deepEqual(JSON.parse(JSON.stringify(updated)).modelFeatures, prior[0].modelFeatures);
+  assert.equal(typeof providers.modelFeatureOf, 'undefined');
+
+  const port = await freePort();
+  const rt = runtime({ port, autoStart: false, compactEnabled: true, defaultProviderId: 'legacy', providers: prior });
+  t.after(() => rt.stop());
+  await rt.call('ui.saveConfig', { providers: [{ id: 'legacy', upstream: '' }] });
+  const saved = JSON.parse(rt.files.get('data://config.json')).providers[0];
+  assert.equal(saved.nativeCompact, false);
+  assert.equal(saved.continueInNewSession, true);
+  assert.deepEqual(saved.modelFeatures, prior[0].modelFeatures);
+});
+
+test('proxyCompact迁移优先级与全局开关联动：fold独立于工具输出截断', () => {
+  const normalized = providers.normalizeProviders([
+    { id: 'legacy-on', upstream: '', compactEnabled: true },
+    { id: 'legacy-off', upstream: '', compactEnabled: false },
+    { id: 'explicit-off', upstream: '', compactEnabled: true, proxyCompact: false },
+    { id: 'explicit-on', upstream: '', compactEnabled: false, proxyCompact: true },
+    { id: 'new', upstream: '' },
+  ]);
+  assert.deepEqual(normalized.map((p) => p.proxyCompact), [true, false, false, true, false]);
+  assert.deepEqual(normalized.map((p) => p.compactEnabled), [true, false, true, false, false]);
+  const old = [{ id: 'legacy', upstream: '', apiKeys: [], compactEnabled: true, proxyCompact: false }];
+  assert.equal(providers.normalizeProviders([{ id: 'legacy', upstream: '' }], old)[0].proxyCompact, false);
+  for (const proxyCompact of ['false', 1, null]) {
+    assert.throws(() => providers.normalizeProviders([{ id: 'a', upstream: '', proxyCompact }]), /布尔/);
   }
+
+  const source = history(100);
+  source[0] = { role: 'tool', tool_call_id: 'old', content: 'X'.repeat(20000) };
+  const toolConfig = { compactMaxTurns: 20, compactKeepTail: 15, toolOutputTrim: true,
+    toolOutputTrimChars: 6000, toolOutputKeepRecent: 15 };
+  const providersToCheck = providers.normalizeProviders([
+    { id: 'off', upstream: '', compactEnabled: true, proxyCompact: false },
+    { id: 'on', upstream: '', compactEnabled: true, proxyCompact: true },
+  ]);
+  const route = (id, global) => providers.routeRequest({ providers: providersToCheck,
+    defaultProviderId: id, compactEnabled: global, ...toolConfig }, '/p/' + id + '/v1/chat/completions').config;
+
+  const off = { messages: source.slice() };
+  const offResult = compact.applyToBody(off, route('off', true), '/v1/chat/completions');
+  assert.equal(offResult.folded, false);
+  assert.equal(offResult.trimmed, true);
+  assert.equal(off.messages.length, 100);
+  assert.equal(off.messages[0].content.length, 2518);
+
+  const trimDisabled = { messages: source.slice() };
+  const trimDisabledResult = compact.applyToBody(trimDisabled,
+    { ...route('off', true), toolOutputTrim: false }, '/v1/chat/completions');
+  assert.equal(trimDisabledResult.folded, false);
+  assert.equal(trimDisabledResult.trimmed, false);
+  assert.equal(trimDisabled.messages.length, 100);
+  assert.equal(trimDisabled.messages[0].content.length, 20000);
+
+  const disabled = { messages: source.slice() };
+  const disabledResult = compact.applyToBody(disabled, route('on', false), '/v1/chat/completions');
+  assert.equal(disabledResult.folded, false);
+  assert.equal(disabledResult.trimmed, false);
+  assert.equal(disabled.messages.length, 100);
+  assert.equal(disabled.messages[0].content.length, 20000);
+
+  const on = { messages: source.slice() };
+  const onResult = compact.applyToBody(on, route('on', true), '/v1/chat/completions');
+  assert.equal(onResult.folded, true);
+  assert.equal(onResult.trimmed, false);
+});
+
+test('proxyCompact=false仍注入全局contextHint；全局关闭时不注入', { timeout: 30000 }, async (t) => {
+  const seen = [];
+  const upstream = await listen(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    seen.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ id: 'ok', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
+  });
+  const port = await freePort();
+  const rt = runtime({ port, autoStart: false, compactEnabled: true, contextHint: true, contextHintInterval: 7,
+    compactMaxTurns: 20, compactKeepTail: 15, toolOutputTrim: true, toolOutputTrimChars: 6000,
+    toolOutputKeepRecent: 15, defaultProviderId: 'p', providers: [{ id: 'p', upstream: `http://127.0.0.1:${upstream.address().port}`,
+      apiType: 'chat', proxyCompact: false, compactEnabled: true, apiKeys: [{ id: 'k', value: 'secret' }] }] });
+  t.after(async () => { rt.stop(); await new Promise((resolve) => upstream.close(resolve)); });
+  await rt.call('ui.start');
+
+  const messages = [{ role: 'system', content: 'base instructions' },
+    { role: 'tool', tool_call_id: 'old', content: 'X'.repeat(20000) }, ...history(98)];
+  assert.equal((await post(port, '/p/p/v1/chat/completions', { model: 'm', messages })).status, 200);
+  const globallyEnabled = seen.at(-1).messages;
+  assert.equal(globallyEnabled.length, 100);
+  assert.equal(globallyEnabled[1].content.length, 2518);
+  assert.match(globallyEnabled[0].content, /反代上下文接续规则/);
+  assert.match(globallyEnabled[0].content, /每 7 轮左右/);
+
+  await rt.call('ui.saveConfig', { compactEnabled: false });
+  assert.equal((await post(port, '/p/p/v1/chat/completions', { model: 'm', messages })).status, 200);
+  const globallyDisabled = seen.at(-1).messages;
+  assert.equal(globallyDisabled.length, 100);
+  assert.equal(globallyDisabled[1].content.length, 20000);
+  assert.doesNotMatch(globallyDisabled[0].content, /反代上下文接续规则/);
 });

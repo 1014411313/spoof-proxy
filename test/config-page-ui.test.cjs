@@ -7,34 +7,167 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '../pages/config.html'), 'utf8');
+const css = fs.readFileSync(path.join(__dirname, '../pages/assets/ui.css'), 'utf8');
 const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]).filter((script) => script.trim());
 
-test('配置页脚本语法有效，底部保存栏与导航共用容器', () => {
+test('页面脚本语法有效，手机工作台有固定导航和保存入口', () => {
   assert.equal(scripts.length, 1);
   for (const script of scripts) new vm.Script(script);
-  assert.match(html, /<div id="bottomBar" class="bottom-bar">[\s\S]*?<footer id="saveBar"[\s\S]*?<nav class="nav"[\s\S]*?<\/nav>\s*<\/div>/);
-  assert.match(html, /\.bottom-bar\{position:fixed/);
-  assert.match(html, /\.footer,\.nav\{position:static/);
+  assert.match(html, /<div id="bottomBar" class="bottom-bar">[\s\S]*?<footer id="saveBar"[\s\S]*?<nav class="nav bottom-nav"[^>]*aria-label="配置页导航"[\s\S]*?<\/nav>\s*<\/div>/);
+  assert.match(html, /<link\b(?=[^>]*\brel="stylesheet")(?=[^>]*\bhref="assets\/ui\.css(\?[^"]*)?")[^>]*>/);
+  assert.match(css, /\.nav\s*\{[^}]*position:\s*fixed/);
 });
 
-test('配置页提供实际保护状态、监听范围和窄屏触控样式', () => {
-  assert.match(html, /function renderProtectionSummary\(\)/);
-  assert.match(html, /const providerEnabled=global&&provider\?\.compactEnabled!==false/);
-  assert.match(html, /const trimmed=providerEnabled&&draft\.toolOutputTrim!==false/);
-  assert.match(html, /const hinted=providerEnabled&&draft\.contextHint!==false/);
-  assert.match(html, /function renderHostStatus\(\)/);
-  assert.match(html, /host==='::1'/);
-  assert.match(html, /\.provider-choice\{min-height:44px\}/);
-  assert.match(html, /\.provider-actions button,\.segmented button,\.filters button,\.pager button,button\.switch\{min-height:40px/);
-  assert.match(html, /#testResult\{max-height:180px;overflow:auto/);
+test('运行屏、供应商屏、模型探针屏、签到屏和设置屏符合手机任务流契约', () => {
+  const markup = html.slice(0, html.indexOf('<script src='));
+  const ids = [...markup.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(new Set(ids).size, ids.length, 'HTML DOM id 不得重复');
+  for (const page of ['overview', 'providers', 'diagnostics', 'checkin', 'settings']) {
+    assert.match(markup, new RegExp(`<section[^>]*data-page-panel="${page}"`));
+    assert.match(markup, new RegExp(`<button[^>]*data-page="${page}"`));
+  }
+  for (const selector of ['app-shell', 'topbar', 'page-heading', 'bottom-nav', 'run-screen', 'runtime-panel', 'metric-grid', 'gauge', 'hero-foot', 'telemetry-panel', 'telemetry-hourly-panel', 'providers-screen', 'provider-list-screen', 'provider-editor-screen', 'model-lab-screen', 'probe-dialog', 'checkin-screen', 'site-workspace', 'site-detail-screen', 'settings-screen', 'settings-section']) assert.ok(markup.includes(selector), `缺少语义类 ${selector}`);
+  assert.ok(markup.indexOf('class="hero runtime-panel status-hero"') < markup.indexOf('class="metric-grid"'));
+  assert.ok(markup.indexOf('id="telemetryHourly"') < markup.indexOf('id="logList"'));
+  assert.doesNotMatch(markup, /id="(?:firstUseGuide|glassBackground|glassCanvas)"/);
+  assert.match(markup, /id="telemetryHourlyRows"/);
+  assert.match(markup, /id="modelProviderRail"[\s\S]*?id="testProvider"[\s\S]*?id="testModel"[\s\S]*?id="probeConfirm"/);
+  assert.match(markup, /id="sitePicker"[\s\S]*?id="siteSelectedPanel"/);
+  assert.match(markup, /data-settings-section="service"[\s\S]*data-settings-section="context"[\s\S]*data-settings-section="checkin"/);
 });
 
-test('供应商操作并排、密钥显隐只对当前输入值开放，设置字段对齐', () => {
-  assert.match(html, /class="provider-list-actions"><button id="addProvider"[\s\S]*?<button id="deleteProvider"/);
-  assert.match(html, /reveal\.disabled=!input\.value/);
-  assert.match(html, /reveal\.textContent=input\.value\?'显示':'不可回显'/);
-  assert.match(html, /input\.type=show\?'text':'password'/);
-  assert.match(html, /class="cols listen-fields"[\s\S]*?<small class="listen-hint">/);
-  assert.match(html, /class="access-toggles"><label class="toggle"><input id="autoStart"[\s\S]*?<input id="authEnabled"/);
-  assert.match(html, /\.access-toggles\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+test('附件薄荷森林配色、版本缓存标记和 reduced-motion 规则来自样式表', () => {
+  assert.equal(html.split('?v=1.2.69').length - 1, 1);
+  assert.ok(css.toLowerCase().includes('--paper:#fff'));
+  assert.ok(css.toLowerCase().includes('--forest:#17382d'));
+  assert.ok(css.toLowerCase().includes('--mint:#b4f378'));
+  assert.match(css, /\.gauge\s+\.gauge-value\s*\{/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+});
+
+test('首页保留真实运行、路由、最近请求与双轨上下文数据钩子', () => {
+  for (const id of ['liveStatusText', 'homeRpmValue', 'consoleMeta', 'copyRuntimeAddress', 'runToggle', 'requests', 'forwarded', 'forwardingAttempts', 'forwardingOutcomes', 'clientErrors', 'upstreamErrors', 'runtimeLatencyValue', 'requestFeed', 'telemetryRpm', 'telemetryTpm', 'telemetrySuccessRate', 'telemetryOutcomeCoverage', 'telemetryRecentList']) assert.match(html, new RegExp(`id="${id}"`), `缺少数据项 ${id}`);
+  assert.doesNotMatch(html, /id="(?:firstUseGuide|start|stop|overviewHint)"/);
+  assert.match(html, /id="overviewProvider"[\s\S]*?id="overviewProviderDetail"[\s\S]*?id="overviewProviderKeys"/);
+  assert.match(html, /id="overviewCompact"[\s\S]*?overviewCompactTrack[\s\S]*?id="overviewTrim"[\s\S]*?overviewTrimTrack/);
+});
+
+test('密钥默认隐藏、可显隐，空值保留且仅显式删除', () => {
+  assert.match(html, /id="addProviderBtn"/);
+  assert.match(html, /id="deleteProvider"/);
+  assert.doesNotMatch(html, /key-reveal/);
+  assert.match(html, /input\.type='text';input\.setAttribute\('aria-label','API 密钥 '/);
+  assert.match(html, /original\.value/);
+  assert.match(html, /留空保留现有密钥/);
+});
+
+test('供应商详情使用连续 select、switch 与真实 footer', () => {
+  const detail = html.slice(html.indexOf('id="providerDetail"'), html.indexOf('id="siteSelectedPanel"'));
+  for (const id of ['providerNativeCompact', 'providerContinueInNewSession', 'providerCompactEnabled']) {
+    assert.equal([...detail.matchAll(new RegExp(`id="${id}"`, 'g'))].length, 1);
+    assert.match(detail, new RegExp(`<button(?=[^>]*id="${id}")(?=[^>]*role="switch")(?=[^>]*aria-checked=)[^>]*>`));
+  }
+  for (const id of ['tokenMode','profile']) {
+    assert.match(detail,new RegExp(`<select id="${id}" hidden`));
+    assert.match(detail,new RegExp(`data-provider-picker="${id}"`));
+    assert.match(detail,new RegExp(`id="${id}Picker" class="api-type-trigger"`));
+    assert.match(detail,new RegExp(`id="${id}Menu" class="api-type-menu"`));
+  }
+  assert.match(detail, /<select id="apiType" hidden/);
+  assert.match(detail, /id="apiTypePicker"[^>]*aria-haspopup="listbox"/);
+  assert.match(detail, /data-api-type-value="auto"[\s\S]*?data-api-type-value="chat"[\s\S]*?data-api-type-value="responses"/);
+  assert.match(css, /\.api-type-menu\s*\{[^}]*position:absolute/);
+  assert.match(scripts[0], /function syncProviderSelectPicker\(id\)[\s\S]*?select\.dispatchEvent\(new Event\('change'/);
+  assert.match(scripts[0], /function setupProviderSelectPickers\(\)[\s\S]*?event\.key==='Escape'[\s\S]*?closeProviderSelectPickers\(true\)/);
+  assert.match(html, /id="isDefaultButton"[\s\S]*?id="saveProvider"[\s\S]*?id="deleteProvider"/);
+});
+
+test('供应商默认项位于 footer，功能项保持附件顺序', () => {
+  const detail = html.slice(html.indexOf('id="providerDetail"'), html.indexOf('id="siteSelectedPanel"'));
+  assert.ok(detail.indexOf('id="extraHeaders"') < detail.indexOf('id="providerNativeCompact"'));
+  assert.ok(detail.indexOf('id="providerCompactEnabled"') < detail.indexOf('id="stripStainless"'));
+  assert.ok(html.indexOf('id="providerDetail"') < html.indexOf('id="sheetFooter"'));
+});
+
+function makeDom() {
+  class Element {
+    constructor(tag='div') { this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.style={};this.attributes={};this.value='';this.checked=false;this.disabled=false;this.textContent='';this.className='';this.classList={toggle(){},add(){},remove(){}};this.type=''; }
+    append(...items){this.children.push(...items);} replaceChildren(...items){this.children=items;}
+    setAttribute(name,value){this.attributes[name]=String(value);} getAttribute(name){return this.attributes[name]??null;}
+    querySelectorAll(selector){if(selector==='input[data-id]')return this.children.flatMap(child=>child.children||[]).filter(item=>item.tagName==='INPUT'&&item.dataset.id);return [];}
+    focus(){} reportValidity(){} setCustomValidity(value){this.customValidity=value;} closest(){return null;}
+  }
+  const ids=new Map(),document={getElementById(id){if(!ids.has(id))ids.set(id,new Element());return ids.get(id);},createElement(tag){return new Element(tag);},querySelector(){return null;},querySelectorAll(selector){if(selector==='#providerConnection [data-provider-toggle]')return ['providerNativeCompact','providerContinueInNewSession','providerCompactEnabled','stripStainless','rewriteBody'].map(id=>document.getElementById(id));return [];}};
+  return {document,ids,Element};
+}
+function createProviderContext(){
+  const {document,ids,Element}=makeDom();
+  const context={document,URL,providerHeaderDrafts:new Map(),$:id=>document.getElementById(id),address:()=> 'http://127.0.0.1:8788/v1',draft:{defaultProviderId:'alpha',providers:[{id:'alpha',name:'Alpha',upstream:'https://alpha.example/v1',apiKeys:[],compactEnabled:true,proxyCompact:false,nativeCompact:true,continueInNewSession:false},{id:'beta',name:'Beta',upstream:'https://beta.example/v1',apiKeys:[],compactEnabled:false,proxyCompact:true,nativeCompact:false,continueInNewSession:true}]},selected:'alpha',state:{profiles:[]},dirty:false,generation:0,catalog:null,saving:false,probeRunning:false,loadFailed:false,modelsLoading:false,providerSheetId:'',providerSheetRef:null,fillOptions(element,options,value){element.value=options.some(option=>option[0]===value)?value:options[0]?.[0]||'';},setSegmented(){},renderProviderList(){},renderKeys(){},renderModels(){},markDirty(){context.dirty=true;},resetDeleteArm(){},clearProbePlan(){},toast(){},showProviderDetail(){},clone(value){return JSON.parse(JSON.stringify(value));},Event:class Event{},Element};
+  context.window=context;vm.createContext(context);vm.runInContext('function current(){return draft.providers.find(provider=>provider.id===selected);}',context);return {context,ids};
+}
+function addFunction(context,name,until){const code=scripts[0],start=code.indexOf(`function ${name}(`),end=code.indexOf(until,start);assert.notEqual(start,-1,`页面缺少 ${name}`);assert.notEqual(end,-1,`无法定位 ${name} 函数边界`);vm.runInContext(code.slice(start,end),context);}
+
+test('真实供应商切换、switch 和默认操作保留独立 draft 且有 ref guard', async () => {
+  const { context, ids } = createProviderContext();
+  for (const [id, field] of [['providerNativeCompact','nativeCompact'],['providerContinueInNewSession','continueInNewSession'],['providerCompactEnabled','proxyCompact']]) context.$(id).dataset.providerToggle=field;
+  addFunction(context,'renderModelProviders','\nfunction renderProviderFeatureButtons');
+  addFunction(context,'renderProviderFeatureButtons','\nfunction renderProviderFooter');
+  addFunction(context,'renderProviderFooter','\nfunction providerApiUrl');
+  addFunction(context,'providerApiUrl','\nfunction fillProvider');
+  addFunction(context,'fillProvider','\nfunction refreshAuthRows');
+  addFunction(context,'collectProvider','\nfunction validateConfigFields');
+  const code=scripts[0],refStart=code.indexOf('function providerRefGuard('),refEnd=code.indexOf('\nfunction renderProviderFeatureButtons',refStart);
+  vm.runInContext(code.slice(refStart,refEnd),context);
+  const bindStart=code.indexOf("document.querySelectorAll('#providerConnection [data-provider-toggle]').forEach"),bindEnd=code.indexOf("\n$('saveProvider').onclick=",bindStart);
+  vm.runInContext(code.slice(bindStart,bindEnd),context);
+  const defaultStart=code.indexOf("$('isDefaultButton').onclick="),defaultEnd=code.indexOf('};',defaultStart);vm.runInContext(code.slice(defaultStart,defaultEnd+2),context);
+  context.showProviderDetail=()=>{context.providerSheetId=context.selected;context.providerSheetRef=context.current();};
+  context.syncApiTypePicker=()=>{};context.syncProviderSelectPicker=()=>{};
+  const alpha=context.draft.providers[0],beta=context.draft.providers[1],checked=id=>ids.get(id).getAttribute('aria-checked')==='true';
+  context.fillProvider();context.providerSheetId='alpha';context.providerSheetRef=alpha;
+  assert.equal(ids.get('providerApiUrl').textContent,'http://127.0.0.1:8788/p/alpha/v1');
+  for(const id of ['providerNativeCompact','providerContinueInNewSession','providerCompactEnabled'])ids.get(id).onclick();
+  context.collectProvider();assert.deepEqual([alpha.nativeCompact,alpha.continueInNewSession,alpha.proxyCompact],[false,true,true]);assert.equal(alpha.compactEnabled,true);
+  await context.selectProvider('beta');assert.equal(context.selected,'beta');assert.deepEqual([beta.nativeCompact,beta.continueInNewSession,beta.proxyCompact],[false,true,true]);
+  for(const id of ['providerNativeCompact','providerContinueInNewSession','providerCompactEnabled'])ids.get(id).onclick();
+  context.collectProvider();ids.get('isDefaultButton').onclick();assert.equal(context.draft.defaultProviderId,'beta');assert.deepEqual([beta.nativeCompact,beta.continueInNewSession,beta.proxyCompact],[true,false,false]);
+  assert.equal(context.providerRefGuard('beta',beta),true);context.selected='alpha';assert.equal(context.providerRefGuard('beta',beta),false);
+});
+
+test('空密钥保留原值，无效请求头阻断真实供应商切换', async () => {
+  const { context }=createProviderContext(),provider=context.draft.providers[0];provider.apiKeys=[{id:'keep',value:'existing-secret'}];
+  const input=new context.Element('input');input.dataset.id='keep';input.value='';const row=new context.Element();row.children=[input];context.$('keys').children=[row];
+  Object.assign(context.$('extraHeaders'),{value:'{}'});context.$('name').value=provider.name;context.$('upstream').value=provider.upstream;context.$('profile').value='codex';
+  for(const [id,on] of [['providerNativeCompact',true],['providerContinueInNewSession',false],['providerCompactEnabled',false],['stripStainless',true],['rewriteBody',false]])context.$(id).setAttribute('aria-checked',String(on));
+  addFunction(context,'collectProvider','\nfunction validateConfigFields');context.collectProvider({validate:true,preserveInputs:true});assert.equal(provider.apiKeys[0].value,'existing-secret');
+  const code=scripts[0],start=code.indexOf('function providerRefGuard('),end=code.indexOf('\nfunction renderProviderFeatureButtons',start);vm.runInContext(code.slice(start,end),context);
+  context.showProviderDetail=()=>{context.providerSheetId=context.selected;context.providerSheetRef=context.current();};context.$('extraHeaders').value='{invalid json';await context.selectProvider('beta');assert.equal(context.selected,'alpha');assert.equal(context.$('extraHeaders').value,'{invalid json');assert.match(context.$('extraHeaders').customValidity,/有效 JSON/);
+});
+
+test('首页上下文与默认路由只读取已保存 state.config', () => {
+  const {context,ids}=createProviderContext();context.state={config:{...context.clone(context.draft),compactEnabled:true,compactMaxTurns:85,compactKeepTail:70,toolOutputTrim:true,toolOutputTrimChars:6000,toolOutputKeepRecent:15,contextHint:true}};context.state.config.providers[0].proxyCompact=true;context.telemetryCount=String;
+  addFunction(context,'renderProtectionSummary','\nfunction profileLabel');context.renderProtectionSummary();assert.equal(ids.get('overviewProtection').textContent,'3/3 项启用');assert.match(ids.get('overviewCompact').textContent,/85.*70/);
+  context.draft.defaultProviderId='beta';context.renderProtectionSummary();assert.equal(ids.get('overviewProtection').textContent,'3/3 项启用','未保存 draft 不得改写首页');
+  context.state.config=context.clone(context.draft);context.state.config.compactEnabled=false;context.renderProtectionSummary();assert.equal(ids.get('overviewProtection').textContent,'0/3 项启用');
+});
+
+test('模型列表只显示上游返回的模型 id，不包含功能 checkbox 或 feature dataset', () => {
+  const { context, ids } = createProviderContext();
+  context.catalog = { models: ['model-one'] };
+  context.$('modelSearch').value = '';
+  context.$('testProvider').value = 'alpha';
+  context.$('testModel').value = 'model-one';
+  addFunction(context, 'renderSelectedModel', "\nfunction renderModelList");
+  addFunction(context, 'renderModelList', "\nfunction renderModels");
+  context.renderModelList();
+  const box = ids.get('modelList');
+  assert.equal(box.children.length, 1);
+  const flattened = [];
+  const visit = (node) => { flattened.push(node); for (const child of node.children || []) if (typeof child !== 'string') visit(child); };
+  for (const node of box.children) visit(node);
+  assert.equal(flattened.some((node) => node.tagName === 'INPUT' && node.type === 'checkbox'), false);
+  assert.equal(flattened.some((node) => node.dataset && Object.hasOwn(node.dataset, 'feature')), false);
+  assert.match(JSON.stringify(box.children), /model-one/);
+  assert.match(JSON.stringify(box.children), /Alpha/);
+  assert.doesNotMatch(JSON.stringify(box.children), /密钥/);
 });

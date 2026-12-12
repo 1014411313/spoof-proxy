@@ -11,6 +11,17 @@ class ConfigStore {
     this.hostCall = hostCall;
     this.validate = typeof options.validate === 'function' ? options.validate : null;
     this.queue = Promise.resolve();
+    this.lockTimeoutMs = Number.isInteger(options.lockTimeoutMs) ? options.lockTimeoutMs : 2000;
+    this.lockStaleMs = Number.isInteger(options.lockStaleMs) ? options.lockStaleMs : 30000;
+    this.lockStatus = { state: this.file ? 'not-acquired' : 'host-fs', acquired: null, at: null, reason: null };
+  }
+
+  getLockStatus() {
+    return { ...this.lockStatus };
+  }
+
+  setLockStatus(state, acquired, reason = null) {
+    this.lockStatus = { state, acquired, at: new Date().toISOString(), reason: reason ? String(reason).slice(0, 200) : null };
   }
 
   async read() {
@@ -32,10 +43,88 @@ class ConfigStore {
     }
   }
 
-  write(content) {
-    const operation = this.queue.then(() => this.writeFile(content));
+  write(content, options = {}) {
+    const operation = this.queue.then(() => this.writeFile(content, options));
     this.queue = operation.catch(() => {});
     return operation;
+  }
+
+  // 整个 read-modify-write 都在文件锁内，供计数等不可丢失更新使用。
+  update(mutator) {
+    const operation = this.queue.then(async () => {
+      if (!this.file) {
+        const previous = await this.read();
+        const value = await mutator(previous);
+        const content = typeof value === 'string' ? value : JSON.stringify(value);
+        await this.writeFile(content);
+        return content;
+      }
+      await fs.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
+      const lock = await this.acquireLock();
+      try {
+        const previous = await this.read();
+        const value = await mutator(previous);
+        const content = typeof value === 'string' ? value : JSON.stringify(value);
+        await this.writeFileUnlocked(content, previous);
+        return content;
+      } finally {
+        if (lock) await this.releaseLock(lock);
+      }
+    });
+    this.queue = operation.catch(() => {});
+    return operation;
+  }
+
+  async acquireLock() {
+    const lockFile = this.file + '.lock';
+    const token = process.pid + ':' + crypto.randomBytes(12).toString('hex');
+    const deadline = Date.now() + this.lockTimeoutMs;
+    for (;;) {
+      let handle;
+      try {
+        handle = await fs.open(lockFile, 'wx', 0o600);
+        await handle.writeFile(JSON.stringify({ token, pid: process.pid, createdAt: Date.now() }), 'utf8');
+        await handle.sync();
+        await handle.close();
+        handle = null;
+        this.setLockStatus('acquired', true);
+        return { file: lockFile, token };
+      } catch (error) {
+        if (handle) await handle.close().catch(() => {});
+        if (error.code !== 'EEXIST') {
+          // 锁是增强保护，不得因锁文件系统错误阻断配置保存或代理服务。
+          this.setLockStatus('failed-open', false, error.message);
+          return null;
+        }
+        try {
+          const stat = await fs.stat(lockFile);
+          if (Date.now() - stat.mtimeMs > this.lockStaleMs) {
+            await fs.unlink(lockFile);
+            continue;
+          }
+        } catch (statError) {
+          if (statError.code === 'ENOENT') continue;
+          this.setLockStatus('failed-open', false, statError.message);
+          return null;
+        }
+        if (Date.now() >= deadline) {
+          this.setLockStatus('failed-open', false, 'lock timeout');
+          return null;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20 + Math.floor(Math.random() * 20)));
+      }
+    }
+  }
+
+  async releaseLock(lock) {
+    try {
+      const raw = await fs.readFile(lock.file, 'utf8');
+      const owner = JSON.parse(raw);
+      if (owner.token === lock.token) await fs.unlink(lock.file);
+      this.setLockStatus('released', true);
+    } catch (error) {
+      if (error.code !== 'ENOENT') this.setLockStatus('release-failed', true, error.message);
+    }
   }
 
   async atomicWrite(file, content) {
@@ -54,7 +143,7 @@ class ConfigStore {
     }
   }
 
-  async writeFile(content) {
+  async writeFile(content, options = {}) {
     if (!this.file) {
       await this.hostCall('host.fs.write', { path: this.hostPath, content }, 15000);
       const actual = await this.read();
@@ -62,12 +151,21 @@ class ConfigStore {
       return;
     }
     await fs.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const previous = await this.read();
+    const lock = await this.acquireLock();
+    try {
+      await this.writeFileUnlocked(content, undefined, options.backup !== false);
+    } finally {
+      if (lock) await this.releaseLock(lock);
+    }
+  }
+
+  async writeFileUnlocked(content, knownPrevious, backup = true) {
+    const previous = knownPrevious === undefined ? await this.read() : knownPrevious;
     if (previous !== null) {
       let value;
       try { value = JSON.parse(previous); } catch (_) { throw new Error('磁盘配置已损坏，拒绝覆盖'); }
       if (this.validate) this.validate(value);
-      if (previous !== content) await this.atomicWrite(this.file + '.bak', previous);
+      if (backup && previous !== content) await this.atomicWrite(this.file + '.bak', previous);
     }
     await this.atomicWrite(this.file, content);
     const directory = await fs.open(path.dirname(this.file), 'r');

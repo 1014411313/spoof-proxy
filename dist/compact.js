@@ -9,7 +9,7 @@ function settingsOf(config) {
   const maxTurns = Number.isInteger(source.compactMaxTurns) ? source.compactMaxTurns : DEFAULTS.maxTurns;
   const keepTail = Number.isInteger(source.compactKeepTail) ? source.compactKeepTail : DEFAULTS.keepTail;
   return {
-    enabled: source.compactEnabled === true,
+    enabled: source.proxyCompact === true,
     maxTurns: Math.min(Math.max(maxTurns, 11), 99),
     keepTail: Math.min(Math.max(keepTail, 6), 98),
     handoff: typeof source.compactHandoff === 'string' ? source.compactHandoff.slice(0, 8192) : '',
@@ -47,11 +47,46 @@ function trimSettings(config) {
   };
 }
 
+function trimAllocation(length, settings) {
+  const headLimit = Math.min(length - 1, Number.isInteger(settings.head) ? Math.max(0, settings.head) : 0);
+  const tailLimit = Math.min(length - 1, Number.isInteger(settings.tail) ? Math.max(0, settings.tail) : 0);
+  const preferred = headLimit + tailLimit;
+  const maxRetained = Math.min(length - 1, preferred);
+  let retained = maxRetained;
+  let separator;
+  while (true) {
+    separator = '\n…[已省略 ' + (length - retained) + ' 字符]…\n';
+    const next = Math.min(maxRetained, Math.max(0, settings.chars - separator.length));
+    if (next === retained) break;
+    retained = next;
+  }
+
+  const scale = preferred > 0 ? retained / preferred : 0;
+  let head = Math.min(headLimit, Math.floor(headLimit * scale));
+  let tail = Math.min(tailLimit, Math.floor(tailLimit * scale));
+  let remainder = retained - head - tail;
+  const addTail = Math.min(remainder, tailLimit - tail);
+  tail += addTail;
+  remainder -= addTail;
+  head += Math.min(remainder, headLimit - head);
+  const omitted = length - head - tail;
+  separator = '\n…[已省略 ' + omitted + ' 字符]…\n';
+  return { head, tail, omitted, separator };
+}
+
 function trimText(value, settings) {
   if (typeof value !== 'string' || value.length <= settings.chars) return null;
-  return value.slice(0, settings.head)
-    + '\n…[已省略 ' + (value.length - settings.head - settings.tail) + ' 字符]…\n'
-    + value.slice(-settings.tail);
+  // 仅识别与当前预算、head/tail 分配均吻合的自身产物。
+  const marker = /\n…\[已省略 (\d+) 字符\]…\n/.exec(value);
+  if (marker) {
+    const originalLength = value.length + Number(marker[1]);
+    const prior = trimAllocation(originalLength, settings);
+    if (marker.index === prior.head && Number(marker[1]) === prior.omitted
+      && value.length === prior.head + prior.separator.length + prior.tail) return null;
+  }
+
+  const { head, tail, separator } = trimAllocation(value.length, settings);
+  return value.slice(0, head) + separator + (tail ? value.slice(-tail) : '');
 }
 
 // 只瘦身较早的工具结果与超长工具参数；用户/模型消息、系统规则、推理项均不动。
@@ -115,13 +150,35 @@ function safeBoundaries(items) {
     spans[start + 1] += 1;
     spans[end + 1] -= 1;
   };
+  const isOutput = (item) => item.role === 'tool' || item.type === 'function_call_output' || item.type === 'custom_tool_call_output';
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
-    for (const call of item.tool_calls || []) if (call.id) calls.set(call.id, i);
-    if ((item.type === 'function_call' || item.type === 'custom_tool_call') && item.call_id) calls.set(item.call_id, i);
+    let anonymousCall = false;
+    for (const call of item.tool_calls || []) {
+      if (call.id) {
+        const occurrences = calls.get(call.id) || [];
+        occurrences.push(i);
+        calls.set(call.id, occurrences);
+      } else anonymousCall = true;
+    }
+    if (item.type === 'function_call' || item.type === 'custom_tool_call') {
+      if (item.call_id) {
+        const occurrences = calls.get(item.call_id) || [];
+        occurrences.push(i);
+        calls.set(item.call_id, occurrences);
+      } else anonymousCall = true;
+    }
     const outputId = item.role === 'tool' ? item.tool_call_id
       : (item.type === 'function_call_output' || item.type === 'custom_tool_call_output') ? item.call_id : null;
-    if (outputId && calls.has(outputId)) block(calls.get(outputId), i);
+    const occurrences = outputId ? calls.get(outputId) : null;
+    if (occurrences && occurrences.length) block(occurrences.shift(), i);
+    else if (isOutput(item) && !anonymousCall) block(i - 1, i); // 无主输出不能成为保留段首条。
+    if (anonymousCall) {
+      // 没有 id 就无法可靠配对，保守地把调用与其后连续工具输出视为一组。
+      let end = i;
+      while (end + 1 < items.length && isOutput(items[end + 1])) end += 1;
+      if (end > i) block(i, end);
+    }
     if (item.type === 'reasoning' && i + 1 < items.length) block(i, i + 1);
   }
   let open = 0;
@@ -156,18 +213,21 @@ function compactItems(items, settings, protocol) {
 }
 
 function prepareBody(body, config, url) {
-  const settings = settingsOf(config);
-  if (!settings.enabled || !body || typeof body !== 'object') return { folded: false };
+  if (!body || typeof body !== 'object') return { folded: false };
   const protocol = protocolOf(url);
   if (!protocol) return { folded: false };
-  if (protocol === 'responses' && (body.previous_response_id || body.conversation)) {
-    return { folded: false, skipped: '服务端续接未携带完整历史' };
-  }
   const field = protocol === 'chat' ? 'messages' : 'input';
   const items = body[field];
   if (!Array.isArray(items) || items.length === 0) return { folded: false };
   if (items.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) return { folded: false };
-  if (items.some((item) => item.type === 'item_reference')) return { folded: false, skipped: '只发送了条目引用' };
+  const settings = settingsOf(config);
+  if (!settings.enabled) return { folded: false, items, field, protocol };
+  if (protocol === 'responses' && (body.previous_response_id || body.conversation)) {
+    return { folded: false, items, field, protocol, skipped: '服务端续接未携带完整历史' };
+  }
+  if (items.some((item) => item.type === 'item_reference')) {
+    return { folded: false, items, field, protocol, skipped: '只发送了条目引用' };
+  }
   const result = compactItems(items, settings, protocol);
   return { ...result, field, protocol };
 }
@@ -180,4 +240,4 @@ function applyToBody(body, config, url) {
 }
 
 
-module.exports = { DEFAULTS, settingsOf, protocolOf, applyToBody, compactItems, safeBoundaries, trimItems };
+module.exports = { DEFAULTS, settingsOf, protocolOf, applyToBody, compactItems, safeBoundaries, trimItems, trimText };

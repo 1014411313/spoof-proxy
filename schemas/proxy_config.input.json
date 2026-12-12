@@ -24,7 +24,22 @@
           "extraHeaders": { "type": "object", "additionalProperties": { "type": "string" } },
           "stripStainless": { "type": "boolean" },
           "rewriteBody": { "type": "boolean" },
-          "compactEnabled": { "type": "boolean", "description": "是否为此供应商启用历史压缩；新供应商默认关闭，同时受全局 compactEnabled 总开关控制" }
+          "compactEnabled": { "type": "boolean", "description": "旧版兼容字段，仅存储；不控制运行时历史折叠、工具输出截断或 contextHint" },
+          "proxyCompact": { "type": "boolean", "description": "是否为此供应商启用反代请求历史折叠；新供应商默认关闭，同时受全局 compactEnabled 总开关控制" },
+          "nativeCompact": { "type": "boolean", "description": "是否为此供应商启用客户端原生压缩；开启后活跃浮层在会话达到 nativeCompactInterval 阈值时自动发送 /compress 并严格确认；默认关闭" },
+          "continueInNewSession": { "type": "boolean", "description": "是否为此供应商启用新会话接续；压缩确认后由浮层创建同 provider/model 的新会话并发送压缩摘要，模型不一致时跳过；默认关闭" },
+          "modelFeatures": {
+            "type": "object",
+            "description": "旧版按模型配置，仅为兼容而保留，不控制功能",
+            "additionalProperties": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "nativeCompact": { "type": "boolean" },
+                "continueInNewSession": { "type": "boolean" },
+                "proxyCompact": { "type": "boolean" }
+              }
+            }
+          }
         }
       }
     },
@@ -50,7 +65,8 @@
     "authPass": { "type": "string", "description": "basic 鉴权密码" },
     "authHeader": { "type": "string", "description": "自定义头鉴权的头名称" },
     "providerApiKey": { "type": "string", "description": "供一键复制到 AI 供应商的 API Key" },
-    "compactEnabled": { "type": "boolean", "description": "历史压缩总开关；仅对 providers 中 compactEnabled 未关闭的供应商生效" },
+    "compactEnabled": { "type": "boolean", "description": "历史压缩全局保护总开关；关闭时停用反代历史条数折叠、工具输出截断和接续提示注入。供应商 proxyCompact 仅控制指定供应商的反代历史条数折叠，不控制工具输出截断或接续提示注入。" },
+    "nativeCompactInterval": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "原生压缩轮数阈值；达阈值后由活跃浮层发送 /compress 并在确认后重置计数" },
     "compactMaxTurns": { "type": "integer", "minimum": 11, "maximum": 99, "description": "历史条数超过该值才压缩" },
     "compactKeepTail": { "type": "integer", "minimum": 6, "maximum": 98, "description": "压缩后保留的最近条数，须小于触发条数" },
     "compactHandoff": { "type": "string", "maxLength": 8192, "description": "压缩摘录后附带的重要事实" },

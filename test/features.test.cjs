@@ -7,6 +7,7 @@ const readline = require('node:readline');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const providers = require('../dist/providers');
+const { isEncryptedSecret } = require('../dist/secret-cipher');
 
 async function listen(handler) {
   const server = http.createServer(handler);
@@ -24,26 +25,39 @@ function runtime(stored, options = {}) {
   delete env.AICODE_DATA_DIR;
   if (options.dataDir) env.AICODE_DATA_DIR = options.dataDir;
   const child = spawn(process.execPath, [path.join(__dirname, '../dist/main.js')], { cwd: options.cwd || '/', env, stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.on('error', () => {}); // 忽略异步 EPIPE：子进程退出后写入失败经 error 事件异步送达
   let seq = 0;
   const pending = new Map();
   let reads = 0;
   let writes = 0;
   let saved = structuredClone(stored);
   let savedText;
+  let secretKeyText = options.secretKey || null;
+  let hasRawContent = Object.hasOwn(options, 'rawContent');
+  let rawContent = options.rawContent;
   let overlayText = null;
   let runtimeLogText = null;
   const unsolicited = [];
   const lines = readline.createInterface({ input: child.stdout });
-  const send = (msg) => child.stdin.write(JSON.stringify(msg) + '\n');
+  const send = (msg) => {
+    if (!child.stdin.writable) return; // 子进程已退出：忽略迟到的宿主回包（含 failReads/readError 注入），避免 EPIPE 抖动
+    try { child.stdin.write(JSON.stringify(msg) + '\n'); } catch (_) {}
+  };
   lines.on('line', (line) => {
     const msg = JSON.parse(line);
     if (msg.method === 'host.fs.stat') {
+      if (msg.params && msg.params.path === 'data://secret.key') return send({ id: msg.id, result: { exists: secretKeyText !== null, isDir: false } });
       if (msg.params && msg.params.path === 'data://overlay.json') return send({ id: msg.id, result: { exists: !!overlayText, isDir: false } });
       if (msg.params && msg.params.path === 'data://runtime-logs.json') return send({ id: msg.id, result: { exists: runtimeLogText !== null, isDir: false } });
+      if (msg.params && msg.params.path === 'data://usage-ledger.json') return send({ id: msg.id, result: { exists: false, isDir: false } });
       if (options.failStat) return send({ id: msg.id, error: { message: 'permission denied' } });
       return send({ id: msg.id, result: { exists: !!saved || !!options.directory, isDir: !!options.directory } });
     }
     if (msg.method === 'host.fs.read') {
+      if (msg.params && msg.params.path === 'data://secret.key') {
+        if (secretKeyText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
+        return send({ id: msg.id, result: { content: secretKeyText } });
+      }
       if (msg.params && msg.params.path === 'data://runtime-logs.json') {
         if (runtimeLogText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
         return send({ id: msg.id, result: { content: runtimeLogText } });
@@ -52,19 +66,25 @@ function runtime(stored, options = {}) {
         if (overlayText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
         return send({ id: msg.id, result: { content: overlayText } });
       }
-      reads++;
+      if (msg.params && msg.params.path === 'data://usage-ledger.json') return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
+      const configRead = !msg.params || msg.params.path === 'data://config.json';
+      if (configRead) reads++;
       if (options.readError) return send({ id: msg.id, error: options.readError });
-      if (reads <= (options.failReads || 0)) return send({ id: msg.id, error: { code: 'UNAVAILABLE', message: 'workspace switching' } });
-      if (Object.hasOwn(options, 'rawContent')) return send({ id: msg.id, result: { content: options.rawContent } });
+      if (configRead && reads <= (options.failReads || 0)) return send({ id: msg.id, error: { code: 'UNAVAILABLE', message: 'workspace switching' } });
+      if (hasRawContent) return send({ id: msg.id, result: { content: rawContent } });
       if (options.directory || (!saved && options.notFile)) return send({ id: msg.id, error: { message: 'not a file: data://config.json' } });
       if (!saved) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
       return send({ id: msg.id, result: { content: savedText ?? JSON.stringify(saved) } });
     }
     if (msg.method === 'host.fs.write') {
+      if (msg.params && msg.params.path === 'data://secret.key') { secretKeyText = msg.params.content; return send({ id: msg.id, result: {} }); }
       if (msg.params && msg.params.path === 'data://overlay.json') { overlayText = msg.params.content; return send({ id: msg.id, result: {} }); }
       if (msg.params && msg.params.path === 'data://runtime-logs.json') { runtimeLogText = msg.params.content; return send({ id: msg.id, result: {} }); }
+      if (msg.params && msg.params.path === 'data://usage-ledger.json') return send({ id: msg.id, result: {} });
       writes++;
       if (options.failWrites) return send({ id: msg.id, error: { message: 'write failed' } });
+      hasRawContent = false;
+      rawContent = undefined;
       savedText = msg.params.content;
       saved = JSON.parse(savedText);
       return send({ id: msg.id, result: {} });
@@ -80,6 +100,7 @@ function runtime(stored, options = {}) {
   return {
     child, unsolicited,
     get saved() { return saved; }, get reads() { return reads; }, get writes() { return writes; },
+    get secretKey() { return secretKeyText; },
     call(handler, args = {}) {
       return new Promise((resolve, reject) => {
         const id = ++seq;
@@ -91,7 +112,7 @@ function runtime(stored, options = {}) {
     async close() {
       if (child.exitCode !== null) return;
       const exit = new Promise((resolve) => child.once('exit', resolve));
-      child.stdin.end();
+      if (child.stdin.writable) { try { child.stdin.end(); } catch (_) {} }
       const timer = setTimeout(() => child.kill(), 1500);
       await exit;
       clearTimeout(timer);
@@ -132,26 +153,34 @@ test('旧配置迁移、脱敏回写与无效供应商校验', () => {
 
 test('并发供应商路由、多密钥轮询和 Responses 原生 JSON/SSE/工具调用', async (t) => {
   const seen = [];
-  const sse = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"你好"}\n\nevent: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","delta":"{}"}\n\nevent: response.completed\ndata: {"type":"response.completed"}\n\n';
+  const modelRequests = [];
+  const sse = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"你好"}\n\nevent: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","delta":"{}"}\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n';
+  const chatSse = 'data: {"choices":[{"delta":{"content":"pong"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
   const upstream = await listen(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const raw = Buffer.concat(chunks);
     const body = raw.length ? JSON.parse(raw) : null;
-    if (req.url === '/v1/models') {
+    if (req.method === 'GET' && req.url.includes('/models')) {
+      modelRequests.push({ url: req.url, headers: req.headers });
       res.setHeader('content-type', 'application/json');
-      return res.end(JSON.stringify({ data: [{ id: 'test' }] }));
+      const model = req.headers.authorization === 'Bearer a-two' ? 'other-model' : 'test';
+      return res.end(JSON.stringify({ data: [{ id: model }] }));
     }
     seen.push({ url: req.url, headers: req.headers, body });
     if (body?.stream) {
+      const streamBody = req.url === '/v1/chat/completions' ? chatSse : sse;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write(sse.slice(0, 45));
-      setTimeout(() => res.end(sse.slice(45)), 10);
+      res.write(streamBody.slice(0, 45));
+      setTimeout(() => res.end(streamBody.slice(45)), 10);
     } else if (req.url.includes('error')) {
       res.writeHead(401, { 'content-type': 'text/plain' }); res.end('x'.repeat(9000));
     } else {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ id: 'resp_test', object: 'response', body, url: req.url, auth: req.headers.authorization, key: req.headers['x-api-key'] }));
+      const result = req.url === '/v1/chat/completions'
+        ? { id: 'chat_test', object: 'chat.completion', model: body?.model, choices: [{ message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }] }
+        : { id: 'resp_test', object: 'response', status: 'completed', model: body?.model, output_text: 'pong', auth: req.headers.authorization, key: req.headers['x-api-key'] };
+      res.end(JSON.stringify(result));
     }
   });
   t.after(() => upstream.close());
@@ -181,16 +210,47 @@ test('并发供应商路由、多密钥轮询和 Responses 原生 JSON/SSE/工�
   assert.equal(err.status, 401); assert.equal(err.text.length, 9000);
   assert.equal((await request(port, '/p/unknown/v1/responses', input)).status, 404);
   const state = await rt.call('tools.status');
-  assert.ok(!JSON.stringify(state).includes('a-one'));
+  assert.equal(state.config.providers.find((provider) => provider.id === 'a').apiKeys[0].value, 'a-one');
+  assert.ok(!JSON.stringify(state.stats.runtimeLogs || []).includes('a-one'));
+  assert.ok(!JSON.stringify(state.stats.recent).includes('a-one'));
   await rt.call('tools.config', { providers: state.config.providers, defaultProviderId: 'b' });
   assert.equal(JSON.parse((await request(port, '/v1/responses', input)).text).key, 'b-one');
-  const probe = await rt.call('ui.test', { providerId: 'a', apiType: 'responses', model: 'test' });
-  assert.equal(probe.status, 200);
-  assert.equal(seen.at(-1).body.input, 'ping');
-  assert.equal(seen.at(-1).body.messages, undefined);
-  const chat = await rt.call('ui.test', { providerId: 'b', apiType: 'chat', model: 'test' });
-  assert.equal(chat.status, 200);
-  assert.equal(seen.at(-1).url, '/v1/chat/completions');
+  await assert.rejects(rt.call('ui.test', { providerId: 'a', apiType: 'responses', model: 'test' }), /ui\.test/);
+  const models = await rt.call('ui.probeModels', { providerId: 'a', refresh: true });
+  assert.deepEqual(models.models, ['other-model', 'test']);
+  assert.equal('keys' in models, false);
+  assert.equal('keyIds' in models, false);
+  assert.equal(new Set(modelRequests.slice(-2).map((entry) => entry.headers.authorization)).size, 2);
+  const beforePlan = seen.length;
+  const responsePlan = await rt.call('ui.probePlan', { providerId: 'a', apiType: 'responses', model: 'test', items: ['connectivity', 'nonStream', 'stream'] });
+  assert.equal(seen.length, beforePlan);
+  assert.equal(responsePlan.summary.providerId, 'a');
+  assert.equal(JSON.stringify(responsePlan).includes('a-one'), false);
+  assert.equal(JSON.stringify(responsePlan).includes('a-two'), false);
+  assert.equal('keyLabel' in responsePlan.summary, false);
+  assert.equal(responsePlan.summary.model, 'test');
+  assert.equal(responsePlan.summary.apiType, 'responses');
+  const responseProbeStart = seen.length;
+  const responseRun = await rt.call('ui.probeRun', { planId: responsePlan.planId, confirmed: true });
+  assert.ok(seen.slice(responseProbeStart).every((entry) => entry.headers.authorization === 'Bearer a-one'));
+  const responseNonStream = seen.find((entry) => entry.url === '/v1/responses' && entry.body?.input === 'Reply with the single word: pong');
+  assert.ok(responseNonStream);
+  assert.equal(responseNonStream.body.model, 'test');
+  assert.ok(['Bearer a-one', 'Bearer a-two'].includes(responseNonStream.headers.authorization));
+  assert.equal(responseNonStream.body.stream, false);
+  assert.ok(responseRun.results.find((result) => result.id === 'nonStream' && result.status === 'passed' && result.kind === 'ok'));
+  assert.ok(responseRun.results.find((result) => result.id === 'stream' && result.status === 'passed'));
+  const chatPlan = await rt.call('ui.probePlan', { providerId: 'b', apiType: 'chat', model: 'test', items: ['connectivity', 'nonStream', 'stream'] });
+  assert.equal(chatPlan.summary.providerId, 'b');
+  assert.equal(chatPlan.summary.model, 'test');
+  assert.equal(chatPlan.summary.apiType, 'chat');
+  const chatRun = await rt.call('ui.probeRun', { planId: chatPlan.planId, confirmed: true });
+  const chatNonStream = seen.find((entry) => entry.url === '/v1/chat/completions' && entry.body?.messages?.[0]?.content === 'Reply with the single word: pong');
+  assert.ok(chatNonStream);
+  assert.equal(chatNonStream.body.model, 'test');
+  assert.equal(chatNonStream.body.stream, false);
+  assert.ok(chatRun.results.find((result) => result.id === 'nonStream' && result.status === 'passed' && result.kind === 'ok'));
+  assert.ok(chatRun.results.find((result) => result.id === 'stream' && result.status === 'passed'));
   assert.equal(rt.unsolicited.length, 0);
 });
 
@@ -281,7 +341,7 @@ test('自启关闭遵守开关，运行时重建从保存配置恢复', async (t
   assert.equal((await first.call('tools.status')).port, port);
   const persisted = first.saved;
   await first.close();
-  const second = runtime(persisted);
+  const second = runtime(persisted, { secretKey: first.secretKey });
   t.after(() => second.close());
   await second.call('hooks.boot');
   assert.equal((await second.call('tools.status')).port, port);
@@ -297,8 +357,8 @@ test('工作区切换期间配置暂不可读时恢复重读，不写默认值',
   const boot = await rt.call('hooks.boot');
   if (!boot.ok) await rt.call('hooks.boot');
   assert.equal((await rt.call('tools.status')).running, true);
-  assert.equal(rt.reads, 2);
-  assert.equal(rt.writes, 0);
+  assert.equal(rt.reads, 3, '两次配置恢复读取 + 一次迁移写后校验');
+  assert.equal(rt.writes, 1, '旧明文首次读取后自动迁移为密文');
 });
 
 test('端口占用不漂移，释放后生命周期钩子可恢复', async (t) => {
@@ -348,7 +408,8 @@ test('首次安装配置缺失且宿主返回 not a file 时可加载并首次�
   assert.equal(initial.config.providers.length, 1);
   assert.equal(rt.writes, 0);
   await rt.call('ui.saveConfig', { upstream: 'http://127.0.0.1:1', token: 'fixture-key' });
-  assert.equal(rt.saved.providers[0].apiKeys[0].value, 'fixture-key');
+  assert.equal(isEncryptedSecret(rt.saved.providers[0].apiKeys[0].value), true);
+  assert.equal((await rt.call('ui.getState')).config.providers[0].apiKeys[0].value, 'fixture-key');
 });
 
 test('配置路径为目录或无法检查状态时保持报错且不写入', async (t) => {
@@ -409,7 +470,7 @@ test('旧版配置可迁移，显式空供应商列表保持为空', async (t) =
     const rt = runtime(null, { rawContent });
     t.after(() => rt.close());
     assert.equal((await rt.call('ui.getState')).config.providers.length, count);
-    assert.equal(rt.writes, 0);
+    assert.equal(rt.writes, rawContent.includes('fixture-legacy') ? 1 : 0);
   }
 });
 
@@ -427,7 +488,8 @@ test('固定数据目录真实落盘，进程退出和工作区切换后恢复�
   });
   assert.equal(first.writes, 0);
   const disk = JSON.parse(await fs.readFile(path.join(directory, 'config.json'), 'utf8'));
-  assert.equal(disk.providers[0].apiKeys[0].value, 'fixture-persisted-key');
+  assert.equal(isEncryptedSecret(disk.providers[0].apiKeys[0].value), true);
+  assert.equal(JSON.stringify(disk).includes('fixture-persisted-key'), false);
   await first.close();
   const second = runtime(null, { dataDir: directory, cwd: directory });
   t.after(() => second.close());
@@ -441,7 +503,8 @@ test('固定数据目录真实落盘，进程退出和工作区切换后恢复�
   await second.call('ui.saveConfig', { autoStart: false });
   const backup = JSON.parse(await fs.readFile(path.join(directory, 'config.json.bak'), 'utf8'));
   assert.equal(backup.autoStart, true);
-  assert.equal(backup.providers[0].apiKeys[0].value, 'fixture-persisted-key');
+  assert.equal(isEncryptedSecret(backup.providers[0].apiKeys[0].value), true);
+  assert.equal(JSON.stringify(backup).includes('fixture-persisted-key'), false);
   assert.equal((await fs.stat(path.join(directory, 'config.json'))).mode & 0o777, 0o600);
   await second.close();
 });
@@ -451,6 +514,69 @@ test('未配置上游时点击启动不会把空配置写入磁盘', async (t) =
   t.after(() => rt.close());
   await assert.rejects(rt.call('ui.start'), /上游地址/);
   assert.equal(rt.writes, 0);
+});
+
+test('取消 HTTP 代理 CONNECT 阶段的探测后关闭 socket 且不再发起请求', async (t) => {
+  let connectCount = 0;
+  const sockets = new Set();
+  let resolveClosed;
+  let resolveConnect;
+  const closed = new Promise((resolve) => { resolveClosed = resolve; });
+  const firstConnect = new Promise((resolve) => { resolveConnect = resolve; });
+  const proxy = await listen(() => {});
+  proxy.on('connect', (_req, socket) => {
+    connectCount++;
+    resolveConnect();
+    sockets.add(socket);
+    socket.once('end', () => { resolveClosed(); socket.destroy(); });
+    socket.once('close', () => { sockets.delete(socket); });
+  });
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => proxy.close(resolve));
+  });
+  const rt = runtime({
+    host: '127.0.0.1',
+    autoStart: false,
+    providers: [{ ...provider('cancel', 'https://localhost/v1', ['local-fixture-secret']), proxy: 'http://127.0.0.1:' + proxy.address().port }],
+    defaultProviderId: 'cancel',
+  });
+  t.after(() => rt.close());
+  const plan = await rt.call('ui.probePlan', { providerId: 'cancel', apiType: 'responses', model: 'local-model', items: ['connectivity', 'nonStream', 'stream'] });
+  const runPromise = rt.call('ui.probeRun', { planId: plan.planId, confirmed: true });
+  let connectTimer;
+  try {
+    await Promise.race([
+      firstConnect,
+      new Promise((_, reject) => { connectTimer = setTimeout(() => reject(new Error('CONNECT was not received')), 1000); }),
+    ]);
+  } finally {
+    clearTimeout(connectTimer);
+  }
+  const cancellation = await rt.call('ui.probeCancel', { planId: plan.planId });
+  assert.equal(cancellation.cancelled, true);
+  let runTimer;
+  let run;
+  try {
+    run = await Promise.race([
+      runPromise,
+      new Promise((_, reject) => { runTimer = setTimeout(() => reject(new Error('cancelled probe did not resolve within 1 second')), 1000); }),
+    ]);
+  } finally { clearTimeout(runTimer); }
+  assert.deepEqual(run.results.filter((item) => ['connectivity', 'nonStream', 'stream'].includes(item.id)).map(({ id, status, kind }) => ({ id, status, kind })), [
+    { id: 'connectivity', status: 'undetermined', kind: 'abort_error' },
+    { id: 'nonStream', status: 'undetermined', kind: 'abort_error' },
+    { id: 'stream', status: 'undetermined', kind: 'abort_error' },
+  ]);
+  const serialized = JSON.stringify(run);
+  assert.ok(!serialized.includes('localhost'));
+  assert.ok(!serialized.includes('local-fixture-secret'));
+  let socketTimer;
+  try {
+    await Promise.race([closed, new Promise((_, reject) => { socketTimer = setTimeout(() => reject(new Error('proxy CONNECT socket did not receive cancellation')), 1000); })]);
+  } finally { clearTimeout(socketTimer); }
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(connectCount, 1);
 });
 
 test('保存失败不会替换内存配置', async (t) => {

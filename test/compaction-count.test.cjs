@@ -1,0 +1,189 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const readline = require('node:readline');
+const path = require('node:path');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const os = require('node:os');
+const vm = require('node:vm');
+const { ConfigStore } = require('../dist/config-store');
+
+const root = path.join(__dirname, '..');
+
+function runtime(initialCompaction = null) {
+  const env = { ...process.env };
+  delete env.AICODE_DATA_DIR;
+  const child = spawn(process.execPath, [path.join(root, 'dist/main.js')], { cwd: '/', env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const pending = new Map();
+  const files = new Map([
+    ['data://config.json', JSON.stringify({ providers: [], defaultProviderId: '', autoStart: false })],
+    ['data://runtime-compaction.json', JSON.stringify(initialCompaction || { version: 1, sessions: {}, processedRuns: [] })],
+  ]);
+  let seq = 0;
+  const lines = readline.createInterface({ input: child.stdout });
+  const send = (message) => child.stdin.write(JSON.stringify(message) + '\n');
+  lines.on('line', (line) => {
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    if (message.method === 'plugin.event') return;
+    if (message.method === 'host.fs.stat') return send({ id: message.id, result: { exists: files.has(message.params.path), isDir: false } });
+    if (message.method === 'host.fs.read') {
+      if (!files.has(message.params.path)) return send({ id: message.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
+      return send({ id: message.id, result: { content: files.get(message.params.path) } });
+    }
+    if (message.method === 'host.fs.write') {
+      files.set(message.params.path, message.params.content);
+      return send({ id: message.id, result: {} });
+    }
+    if (message.method?.startsWith('host.overlay.')) return send({ id: message.id, result: { ok: true } });
+    const item = pending.get(message.id);
+    if (!item) return;
+    pending.delete(message.id);
+    if (message.error) item.reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
+    else item.resolve(message.result);
+  });
+  return {
+    child,
+    files,
+    call(handler, args = {}, method = 'ui.invoke') {
+      const id = ++seq;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        send({ jsonrpc: '2.0', id, method, params: { handler, args } });
+      });
+    },
+    saved() { return JSON.parse(files.get('data://runtime-compaction.json')); },
+    stop() { if (!child.killed) child.kill('SIGTERM'); },
+  };
+}
+
+test('压缩 run 在发送前登记：finished 先到不多算，确认缺失也不多算', { timeout: 15000 }, async (t) => {
+  const rt = runtime({ version: 1, sessions: { s: { rounds: 8 } }, processedRuns: [] });
+  t.after(() => rt.stop());
+  const started = await rt.call('ui.compactionRun', { action: 'start', sessionId: 's', operationId: 'op-auto-1' });
+  assert.equal(started.acquired, true);
+  assert.equal(rt.saved().sessions.s.pendingCompaction.operationId, 'op-auto-1');
+
+  await rt.call('hooks.compactionRunFinished', { sessionId: 's', runId: 'compress-1', status: 'success' });
+  assert.equal(rt.saved().sessions.s.rounds, 8, '压缩 finished 先到也必须排除');
+  assert.equal(rt.saved().sessions.s.pendingCompaction, null);
+  assert.ok(rt.saved().sessions.s.compactedRunIds.includes('compress-1'));
+
+  await rt.call('hooks.compactionRunFinished', { sessionId: 's', runId: 'ordinary-1', status: 'success' });
+  assert.equal(rt.saved().sessions.s.rounds, 9, '确认缺失不能把后续普通 run 永久排除');
+
+  await rt.call('ui.compactionRun', { action: 'start', sessionId: 's', operationId: 'op-auto-2' });
+  await rt.call('ui.compactionRun', { action: 'bind', sessionId: 's', operationId: 'op-auto-2', runId: 'compress-2' });
+  await rt.call('hooks.compactionRunFinished', { sessionId: 's', runId: 'compress-2', status: 'success' });
+  assert.equal(rt.saved().sessions.s.rounds, 9, '已绑定 runId 的压缩轮不多算');
+  await rt.call('hooks.compactionConfirmed', { sessionId: 's', runId: 'compress-2', compacted: true });
+  assert.equal(rt.saved().sessions.s.rounds, 0);
+});
+
+test('压缩 run 登记 handler 仅 UI 可调用，且运行时阻止并发触发', { timeout: 15000 }, async (t) => {
+  const rt = runtime();
+  t.after(() => rt.stop());
+  await rt.call('ui.compactionRun', { action: 'start', sessionId: 's', operationId: 'op-first' });
+  const second = await rt.call('ui.compactionRun', { action: 'start', sessionId: 's', operationId: 'op-second' });
+  assert.equal(second.acquired, false);
+  for (const method of ['tool.invoke', 'hook.invoke']) {
+    await assert.rejects(rt.call('ui.compactionRun', { action: 'start', sessionId: 'x', operationId: 'op-other' }, method), /仅允许从插件页面/);
+  }
+});
+
+test('跨进程文件锁覆盖完整 read-modify-write，并发更新不丢失', { timeout: 30000 }, async (t) => {
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'spoof-proxy-lock-'));
+  t.after(() => fsp.rm(directory, { recursive: true, force: true }));
+  const storePath = path.join(root, 'dist/config-store.js');
+  const workers = 6;
+  const increments = 8;
+  const source = `
+    const { ConfigStore } = require(${JSON.stringify(storePath)});
+    const store = new ConfigStore(process.argv[1], null, 'counter.json', { lockTimeoutMs: 10000 });
+    (async () => {
+      for (let i = 0; i < ${increments}; i += 1) {
+        await store.update(raw => {
+          const value = raw === null ? { n: 0 } : JSON.parse(raw);
+          return new Promise(resolve => setTimeout(() => resolve({ n: value.n + 1 }), Math.floor(Math.random() * 8)));
+        });
+      }
+      if (store.getLockStatus().acquired !== true) throw new Error('未取得文件锁');
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  const children = Array.from({ length: workers }, () => spawn(process.execPath, ['-e', source, directory], { stdio: ['ignore', 'ignore', 'pipe'] }));
+  await Promise.all(children.map((child) => new Promise((resolve, reject) => {
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`子进程退出 ${code}: ${stderr}`)));
+  })));
+  assert.deepEqual(JSON.parse(await fsp.readFile(path.join(directory, 'counter.json'), 'utf8')), { n: workers * increments });
+  assert.equal(fs.existsSync(path.join(directory, 'counter.json.lock')), false, '正常结束后不得遗留锁');
+});
+
+test('锁超时 fail-open 并报告状态，陈旧锁可清理', async (t) => {
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'spoof-proxy-lock-state-'));
+  t.after(() => fsp.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'value.json');
+  await fsp.writeFile(file + '.lock', JSON.stringify({ token: 'other', pid: 999999 }));
+  const blocked = new ConfigStore(directory, null, 'value.json', { lockTimeoutMs: 30, lockStaleMs: 10000 });
+  await blocked.write(JSON.stringify({ ok: true }));
+  assert.equal(blocked.getLockStatus().state, 'failed-open');
+  assert.equal(blocked.getLockStatus().acquired, false);
+  assert.deepEqual(JSON.parse(await fsp.readFile(file, 'utf8')), { ok: true });
+
+  await fsp.writeFile(file + '.lock', JSON.stringify({ token: 'stale', pid: 999999 }));
+  const staleTime = new Date(Date.now() - 20000);
+  await fsp.utimes(file + '.lock', staleTime, staleTime);
+  const stale = new ConfigStore(directory, null, 'value.json', { lockTimeoutMs: 100, lockStaleMs: 1000 });
+  await stale.write(JSON.stringify({ ok: 'stale-cleared' }));
+  assert.equal(stale.getLockStatus().state, 'released');
+});
+
+test('计数采用持久值与本次可观测值的较大者，不回退', { timeout: 15000 }, async (t) => {
+  const rt = runtime({
+    version: 1,
+    sessions: { s: { rounds: 2, observedRounds: 3, lastActiveAt: 1 } },
+    roundFloors: { s: { rounds: 5, lastActiveAt: 2 } },
+    processedRuns: [],
+  });
+  t.after(() => rt.stop());
+  assert.equal((await rt.call('ui.getState', { sessionId: 's' })).compaction.rounds, 5);
+  await rt.call('hooks.compactionRunFinished', { sessionId: 's', runId: 'next', status: 'success' });
+  assert.equal(rt.saved().sessions.s.rounds, 6);
+  assert.equal(rt.saved().sessions.s.observedRounds, 6);
+});
+
+test('512 会话按最近活跃时间淘汰，不再按对象键顺序', { timeout: 15000 }, async (t) => {
+  const sessions = {};
+  for (let i = 0; i < 512; i += 1) sessions[`s${String(i).padStart(3, '0')}`] = { rounds: i === 0 ? 7 : 0, lastActiveAt: i === 0 ? 1000 : i + 1 };
+  const rt = runtime({ version: 1, sessions, processedRuns: [] });
+  t.after(() => rt.stop());
+  await rt.call('hooks.compactionRunFinished', { sessionId: 'new-session', runId: 'new-run', status: 'success' });
+  const saved = rt.saved();
+  assert.equal(Object.keys(saved.sessions).length, 512);
+  assert.equal(saved.sessions.s000.rounds, 7, '最近活跃的首个键不能被误删');
+  assert.equal(saved.sessions.s001, undefined, '最久未活跃会话应被淘汰');
+  assert.equal(saved.sessions['new-session'].rounds, 1);
+});
+
+test('浮层 localStorage 租约阻止其他页面并在重读校验后续用', () => {
+  const html = fs.readFileSync(path.join(root, 'pages/overlay.html'), 'utf8');
+  const acquire = html.match(/function acquireAutoLease\(\)\{[^\n]+/)[0];
+  const release = html.match(/function releaseAutoLease\(lease\)\{[^\n]+/)[0];
+  const values = new Map();
+  const localStorage = {
+    getItem: (key) => values.has(key) ? values.get(key) : null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const context = { localStorage, Date, Math, AUTO_LEASE_KEY: 'lease', AUTO_LEASE_MS: 120000 };
+  vm.runInNewContext(`${acquire}\n${release}\nthis.api={acquireAutoLease,releaseAutoLease};`, context);
+  const lease = context.api.acquireAutoLease();
+  assert.ok(lease?.owner);
+  assert.equal(context.api.acquireAutoLease(), null);
+  context.api.releaseAutoLease(lease);
+  assert.ok(context.api.acquireAutoLease());
+});
