@@ -37,7 +37,7 @@ test('运行屏、供应商屏、模型探针屏、签到屏和设置屏符合�
 });
 
 test('附件薄荷森林配色、版本缓存标记和 reduced-motion 规则来自样式表', () => {
-  assert.equal(html.split('?v=1.2.69').length - 1, 1);
+  assert.equal(html.split('?v=1.2.70').length - 1, 1);
   assert.ok(css.toLowerCase().includes('--paper:#fff'));
   assert.ok(css.toLowerCase().includes('--forest:#17382d'));
   assert.ok(css.toLowerCase().includes('--mint:#b4f378'));

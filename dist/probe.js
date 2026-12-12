@@ -108,7 +108,14 @@ async function call(plan, deps, item, options = {}) {
     }
     const statusCode = Number.isInteger(response && response.statusCode) ? response.statusCode : 0;
     const httpKind = classifyHttp(statusCode, response && response.headers);
-    if (httpKind) return { ok: false, kind: httpKind, statusCode };
+    if (httpKind) {
+      let errorText = '';
+      if (statusCode === 400 && !isConnectivity) {
+        try { errorText = await readBytes(response, controller); consumed = true; } catch (_) {}
+        if (/stream_required|only accepts streaming|只支持流式|请.*stream.?\s*[:：]?\s*true/i.test(errorText)) return { ok: false, kind: 'stream_required', statusCode, totalMs: Date.now() - started };
+      }
+      return { ok: false, kind: httpKind, statusCode };
+    }
     if (options.stream) {
       const type = String(response.headers && (response.headers['content-type'] || response.headers['Content-Type']) || '').toLowerCase();
       if (!type.includes('text/event-stream')) return { ok: false, kind: 'non_json', statusCode, totalMs: Date.now() - started };
@@ -270,16 +277,17 @@ async function runPlan(plan, deps) {
     if (id === 'concurrency') {
       const outcomes = await Promise.all(Array.from({ length: 3 }, () => call(plan, deps, 'nonStream', { signal: deps.signal })));
       const passed = outcomes.filter((outcome) => outcome.ok).length;
-      const uncertainKinds = ['timeout', 'abort_error', 'request_failed'];
+      const uncertainKinds = ['timeout', 'abort_error', 'request_failed', 'stream_required'];
       const uncertain = outcomes.some((outcome) => uncertainKinds.includes(outcome.kind));
       const allAborted = outcomes.every((outcome) => outcome.kind === 'abort_error');
+      const streamOnly = outcomes.every((outcome) => outcome.ok || outcome.kind === 'stream_required');
       const status = passed === 3 ? 'passed' : uncertain && outcomes.every((outcome) => outcome.ok || uncertainKinds.includes(outcome.kind)) ? 'undetermined' : 'failed';
-      results.push({ id, status, requestCount: 3, httpStatus: null, kind: passed === 3 ? 'ok' : allAborted ? 'abort_error' : status === 'undetermined' ? 'request_failed' : 'concurrency_failed', totalMs: Math.max(...outcomes.map((outcome) => outcome.totalMs || 0)), firstContentMs: null, receivedChars: 0, finishStatus: null, metadata: {}, passedCount: passed, failedCount: outcomes.filter((outcome) => !outcome.ok && !uncertainKinds.includes(outcome.kind)).length, kinds: outcomes.map((outcome) => outcome.kind) });
+      results.push({ id, status, requestCount: 3, httpStatus: null, kind: passed === 3 ? 'ok' : allAborted ? 'abort_error' : streamOnly ? 'stream_required' : status === 'undetermined' ? 'request_failed' : 'concurrency_failed', totalMs: Math.max(...outcomes.map((outcome) => outcome.totalMs || 0)), firstContentMs: null, receivedChars: 0, finishStatus: null, metadata: {}, passedCount: passed, failedCount: outcomes.filter((outcome) => !outcome.ok && !uncertainKinds.includes(outcome.kind)).length, kinds: outcomes.map((outcome) => outcome.kind) });
       continue;
     }
     const challenge = id === 'fingerprint' ? require('crypto').randomBytes(16).toString('hex') : '';
     const outcome = await call(plan, deps, id, { stream: id === 'stream', challenge, signal: deps.signal });
-    let status = outcome.ok ? 'passed' : ['timeout', 'abort_error', 'request_failed'].includes(outcome.kind) ? 'undetermined' : 'failed';
+    let status = outcome.ok ? 'passed' : ['timeout', 'abort_error', 'request_failed', 'stream_required'].includes(outcome.kind) ? 'undetermined' : 'failed';
     const result = { id, status, requestCount: 1, httpStatus: outcome.statusCode ?? null, kind: outcome.kind, totalMs: outcome.totalMs ?? null, firstContentMs: id === 'stream' ? outcome.firstContentMs ?? null : null, receivedChars: outcome.receivedChars ?? 0, finishStatus: outcome.finishStatus ?? null, metadata: outcome.metadata || {} };
     if (id === 'fingerprint') {
       result.exactMatch = outcome.ok && outcome.content === challenge;

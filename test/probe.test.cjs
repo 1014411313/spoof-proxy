@@ -113,6 +113,20 @@ test('Chat与Responses非流式成功时检查结构和正文', async () => {
   }
 });
 
+test('Responses 上游只接受流式时将非流式项记为不确定，流式项独立判定', async () => {
+  const streamRequired = jsonResponse({ error: { code: 'stream_required', message: 'This site only accepts streaming requests; please set "stream": true.' } }, 400);
+  const { result, requests } = await runWith(planFor('responses'), [
+    jsonResponse({ data: [{ id: 'model-test' }] }), streamRequired,
+    response(200, 'data: {"type":"response.output_text.delta","delta":"pong"}\n\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\ndata: [DONE]\n\n', { 'content-type': 'text/event-stream' }),
+  ]);
+  const nonStream = resultFor(result, 'nonStream');
+  assert.equal(nonStream.status, 'undetermined');
+  assert.equal(nonStream.kind, 'stream_required');
+  assert.equal(nonStream.httpStatus, 400);
+  assert.equal(resultFor(result, 'stream').status, 'passed');
+  assert.equal(requests.length, 3, '识别流式限制不得额外发送未经计划确认的请求');
+});
+
 test('2xx错误结构/空正文、3xx、401、无效JSON均安全失败', async t => {
   const cases = [
     ['错误结构', jsonResponse({ unexpected: true })], ['空正文', response(200, '')],
