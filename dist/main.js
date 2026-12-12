@@ -16,6 +16,7 @@ const keepAliveAgent = new https.Agent({
   scheduling: 'lifo',
 });
 const readline = require('readline');
+const { Readable } = require('stream');
 const providers = require('./providers');
 const compact = require('./compact');
 const { createSiteAccounts } = require('./site-accounts');
@@ -1082,6 +1083,59 @@ function shouldRewrite(reqUrl, cfg) {
   return cfg.rewriteBody && /\/(chat\/completions|responses|messages|completions)(?:\?|$)/.test(reqUrl);
 }
 
+function syntheticBodyResponse(original, body, headers) {
+  const stream = Readable.from([body]);
+  stream.statusCode = original.statusCode;
+  stream.headers = headers;
+  stream.complete = true;
+  stream.transport = original.transport;
+  return stream;
+}
+
+async function bufferErrorResponse(response, limit = 64 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > limit) throw Object.assign(new Error('error response too large'), { code: 'too_large' });
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks);
+}
+
+function streamRequired(bodyText) {
+  try {
+    const data = JSON.parse(bodyText.toString('utf8'));
+    const code = String(data?.error?.code || data?.code || '').toLowerCase();
+    const message = String(data?.error?.message || data?.message || '').toLowerCase();
+    return code === 'stream_required' || /only accepts streaming|stream_required|只支持流式|请.*stream.?\s*[:：]?\s*true/i.test(message);
+  } catch (_) { return false; }
+}
+
+async function aggregateResponsesSse(response, limit = 8 * 1024 * 1024) {
+  const decoder = new (require('string_decoder').StringDecoder)('utf8');
+  let text = '', completed = null, failed = false, size = 0;
+  for await (const chunk of response) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > limit) throw new Error('streamed response too large');
+    text += decoder.write(bytes);
+  }
+  text += decoder.end();
+  for (const block of text.split(/\r?\n\r?\n/)) {
+    const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
+    if (!data || data === '[DONE]') continue;
+    let event;
+    try { event = JSON.parse(data); } catch (_) { continue; }
+    if (event?.type === 'response.failed' || event?.type === 'error' || event?.error) failed = true;
+    if (event?.type === 'response.completed' && event.response && typeof event.response === 'object') completed = event.response;
+  }
+  if (failed) throw new Error('streamed response reported failure');
+  if (!completed || !Array.isArray(completed.output)) throw new Error('streamed response has no completed payload');
+  return Buffer.from(JSON.stringify(completed), 'utf8');
+}
+
 function collectStreamToBody(req, profile) {
   return readRequestBody(req).then((buf) => {
     const plain = decodeBody(buf, req.headers);
@@ -2050,12 +2104,13 @@ async function handle(req, res) {
     }
     if (res.destroyed) { notForwarded(); return; }
     const isStream = !!(parsedBody && parsedBody.stream);
+    let streamCompatibilityUpgrade = false;
     // 所有 profile/请求体改写完成后，这才是实际发往上游的模型；仅作响应缺失时的后备。
     const upstreamModelId = parsedBody && typeof parsedBody.model === 'string' && parsedBody.model ? parsedBody.model : null;
     mappedModelId = upstreamModelId && upstreamModelId !== requestedModelId ? upstreamModelId : null;
     record.profile = cfg.profile;
     record.userAgent = headers['user-agent'];
-    record.stream = isStream;
+    record.stream = isStream || streamCompatibilityUpgrade;
 
     telemetryIdPromise = telemetry.begin({
       startedAt,
@@ -2073,11 +2128,50 @@ async function handle(req, res) {
     stats.forwardingAttempts++;
     let upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg, abortController.signal);
     const upstreamProtocol = telemetryProtocolFor(target, cfg);
+    let responseContentType = String(upstreamRes.headers['content-type'] || '');
+    if (upstreamRes.statusCode === 400 && !isStream && parsedBody && typeof parsedBody === 'object'
+      && /(^|\/)responses\/?$/.test(String(req.url || '').split('?')[0])) {
+      const originalHeaders = { ...(upstreamRes.headers || {}) };
+      try {
+        const originalBody = await bufferErrorResponse(upstreamRes);
+        if (streamRequired(originalBody)) {
+          const retryBody = Buffer.from(JSON.stringify({ ...parsedBody, stream: true }), 'utf8');
+          const retryHeaders = buildUpstreamHeaders(req, profile, cfg);
+          retryHeaders['content-type'] = 'application/json';
+          retryHeaders.accept = 'text/event-stream';
+          delete retryHeaders['content-encoding'];
+          retryHeaders['content-length'] = String(retryBody.length);
+          const retry = await passthroughRequest(req, target, retryHeaders, retryBody, 600000, cfg, abortController.signal);
+          responseContentType = String(retry.headers['content-type'] || '');
+          if (retry.statusCode >= 200 && retry.statusCode < 300 && responseContentType.includes('text/event-stream')) {
+            const aggregated = await aggregateResponsesSse(retry);
+            const jsonHeaders = { ...(retry.headers || {}), 'content-type': 'application/json; charset=utf-8', 'content-length': String(aggregated.length) };
+            delete jsonHeaders['transfer-encoding'];
+            delete jsonHeaders['content-encoding'];
+            upstreamRes = syntheticBodyResponse(retry, aggregated, jsonHeaders);
+            streamCompatibilityUpgrade = true;
+          } else if (retry.statusCode >= 400) {
+            const retryErrorBody = await bufferErrorResponse(retry);
+            upstreamRes = syntheticBodyResponse(retry, retryErrorBody, { ...(retry.headers || {}), 'content-length': String(retryErrorBody.length) });
+          } else {
+            const retryJson = await bufferErrorResponse(retry, 8 * 1024 * 1024);
+            upstreamRes = syntheticBodyResponse(retry, retryJson, { ...(retry.headers || {}), 'content-length': String(retryJson.length) });
+          }
+          responseContentType = String(upstreamRes.headers['content-type'] || '');
+        } else {
+          upstreamRes = syntheticBodyResponse(upstreamRes, originalBody, { ...originalHeaders, 'content-length': String(originalBody.length) });
+        }
+      } catch (_) {
+        const fallback = Buffer.from(JSON.stringify({ error: { code: 'stream_required', message: '上游只接受流式请求，自动流式兼容失败' } }), 'utf8');
+        upstreamRes = syntheticBodyResponse({ statusCode: 502, transport: null }, fallback, { 'content-type': 'application/json; charset=utf-8', 'content-length': String(fallback.length) });
+        upstreamRes.statusCode = 502;
+        responseContentType = 'application/json; charset=utf-8';
+      }
+    }
     for (const name of ['x-litellm-upstream-model', 'x-litellm-response-model', 'x-upstream-model', 'x-model']) {
       const value = upstreamRes.headers[name];
       if (typeof value === 'string' && value.trim()) { headerResponseModelId = value.trim(); break; }
     }
-    const responseContentType = String(upstreamRes.headers['content-type'] || '');
     const upstreamHeadersMs = monotonicElapsedMs(monotonicStartedAt);
     let firstBodyByteMs = null;
     let firstContentMs = null;

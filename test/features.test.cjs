@@ -587,3 +587,41 @@ test('保存失败不会替换内存配置', async (t) => {
   assert.equal(state.config.autoStart, false);
   assert.equal(state.running, false);
 });
+
+test('Responses 非流式请求遇 stream_required 自动升级流式并聚合 JSON', { timeout: 30000 }, async (t) => {
+  const attempts = [];
+  const completed = {
+    id: 'resp_stream_only', object: 'response', status: 'completed', model: 'stream-only-model', output_text: 'pong',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'pong' }] }],
+    usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 },
+  };
+  const sse = `event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"pong"}\n\nevent: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: completed })}\n\n`;
+  const upstream = await listen(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    attempts.push(body);
+    if (body.stream !== true) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: { code: 'stream_required', message: 'This site only accepts streaming requests; please set "stream": true.' } }));
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sse.slice(0, 31));
+    res.end(sse.slice(31));
+  });
+  t.after(() => upstream.close());
+  const port = await freePort();
+  const rt = runtime({ port, providers: [provider('stream', 'http://127.0.0.1:' + upstream.address().port + '/v1', ['stream-key'])], defaultProviderId: 'stream', autoStart: false });
+  t.after(() => rt.close());
+  await rt.call('tools.start');
+  const response = await request(port, '/v1/responses', { model: 'gpt-6.1-sol', input: 'hi', stream: false });
+  assert.equal(response.status, 200);
+  assert.match(response.headers['content-type'], /application\/json/);
+  const parsed = JSON.parse(response.text);
+  assert.equal(parsed.status, 'completed');
+  assert.equal(parsed.output[0].content[0].text, 'pong');
+  assert.equal(parsed.model, 'stream-only-model');
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].stream, false);
+  assert.equal(attempts[1].stream, true);
+});
