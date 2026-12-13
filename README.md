@@ -42,7 +42,7 @@
 
 ## 安装
 
-设置 → 插件 → 右上角「+」→ 选择 `mi.spoof-proxy_{version}.zip`（版本号随发布更新，当前为 `mi.spoof-proxy_1.2.71.zip`）。
+设置 → 插件 → 右上角「+」→ 选择 `mi.spoof-proxy_{version}.zip`（版本号随发布更新，当前为 `mi.spoof-proxy_1.2.75.zip`）。
 
 开发者模式下也可直接放开发目录 `~/.aicode/plugin-dev/spoof-proxy/`，改动文件自动热替换。
 

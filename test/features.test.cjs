@@ -37,6 +37,7 @@ function runtime(stored, options = {}) {
   let rawContent = options.rawContent;
   let overlayText = null;
   let runtimeLogText = null;
+  let hostModelsText = null;
   const unsolicited = [];
   const lines = readline.createInterface({ input: child.stdout });
   const send = (msg) => {
@@ -49,6 +50,7 @@ function runtime(stored, options = {}) {
       if (msg.params && msg.params.path === 'data://secret.key') return send({ id: msg.id, result: { exists: secretKeyText !== null, isDir: false } });
       if (msg.params && msg.params.path === 'data://overlay.json') return send({ id: msg.id, result: { exists: !!overlayText, isDir: false } });
       if (msg.params && msg.params.path === 'data://runtime-logs.json') return send({ id: msg.id, result: { exists: runtimeLogText !== null, isDir: false } });
+      if (msg.params && msg.params.path === 'data://host-models.json') return send({ id: msg.id, result: { exists: hostModelsText !== null, isDir: false } });
       if (msg.params && msg.params.path === 'data://usage-ledger.json') return send({ id: msg.id, result: { exists: false, isDir: false } });
       if (options.failStat) return send({ id: msg.id, error: { message: 'permission denied' } });
       return send({ id: msg.id, result: { exists: !!saved || !!options.directory, isDir: !!options.directory } });
@@ -61,6 +63,10 @@ function runtime(stored, options = {}) {
       if (msg.params && msg.params.path === 'data://runtime-logs.json') {
         if (runtimeLogText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
         return send({ id: msg.id, result: { content: runtimeLogText } });
+      }
+      if (msg.params && msg.params.path === 'data://host-models.json') {
+        if (hostModelsText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
+        return send({ id: msg.id, result: { content: hostModelsText } });
       }
       if (msg.params && msg.params.path === 'data://overlay.json') {
         if (overlayText === null) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
@@ -80,6 +86,7 @@ function runtime(stored, options = {}) {
       if (msg.params && msg.params.path === 'data://secret.key') { secretKeyText = msg.params.content; return send({ id: msg.id, result: {} }); }
       if (msg.params && msg.params.path === 'data://overlay.json') { overlayText = msg.params.content; return send({ id: msg.id, result: {} }); }
       if (msg.params && msg.params.path === 'data://runtime-logs.json') { runtimeLogText = msg.params.content; return send({ id: msg.id, result: {} }); }
+      if (msg.params && msg.params.path === 'data://host-models.json') { hostModelsText = msg.params.content; return send({ id: msg.id, result: {} }); }
       if (msg.params && msg.params.path === 'data://usage-ledger.json') return send({ id: msg.id, result: {} });
       writes++;
       if (options.failWrites) return send({ id: msg.id, error: { message: 'write failed' } });
@@ -88,6 +95,12 @@ function runtime(stored, options = {}) {
       savedText = msg.params.content;
       saved = JSON.parse(savedText);
       return send({ id: msg.id, result: {} });
+    }
+    if (msg.method === 'host.providers.addModel') {
+      return send({ id: msg.id, result: { providerId: msg.params?.providerId, model: msg.params?.model } });
+    }
+    if (msg.method === 'host.providers.deleteModel') {
+      return send({ id: msg.id, result: { providerId: msg.params?.providerId, model: msg.params?.model, removed: true } });
     }
     const item = pending.get(msg.id);
     if (item) {
@@ -624,4 +637,90 @@ test('Responses 非流式请求遇 stream_required 自动升级流式并聚合 J
   assert.equal(attempts.length, 2);
   assert.equal(attempts[0].stream, false);
   assert.equal(attempts[1].stream, true);
+});
+
+test('单入口模型列表按供应商名命名并按模型自动路由', { timeout: 30000 }, async (t) => {
+  const seen = [];
+  const upstream = await listen(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+    const group = req.url.startsWith('/a/') ? 'a' : 'b';
+    if (req.method === 'GET' && req.url.endsWith('/v1/models')) {
+      const models = group === 'a' ? ['alpha-only', 'shared'] : ['beta-only', 'shared'];
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
+    }
+    seen.push({ group, url: req.url, body });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      id: 'resp_' + group, object: 'response', status: 'completed', model: body.model,
+      output: [{ type: 'message', content: [{ type: 'output_text', text: group }] }],
+    }));
+  });
+  t.after(() => upstream.close());
+  const port = await freePort();
+  const root = 'http://127.0.0.1:' + upstream.address().port;
+  const a = { ...provider('a', root + '/a/v1', ['a-key']), name: 'Alpha' };
+  const b = { ...provider('b', root + '/b/v1', ['b-key']), name: 'Beta' };
+  const rt = runtime({ port, providers: [a, b], defaultProviderId: 'a', autoStart: false });
+  t.after(() => rt.close());
+  await rt.call('tools.start');
+
+  const listed = await request(port, '/v1/models');
+  assert.equal(listed.status, 200);
+  assert.deepEqual(JSON.parse(listed.text).data.map((item) => item.id), [
+    'Alpha/alpha-only', 'Alpha/shared', 'Beta/beta-only', 'Beta/shared',
+  ]);
+  const synced = await rt.call('ui.syncHostModels', {});
+  assert.equal(synced.total, 4);
+  assert.equal(synced.added, 4);
+  assert.equal(synced.ok, true);
+  const syncedAgain = await rt.call('ui.syncHostModels', {});
+  assert.equal(syncedAgain.added, 0);
+  assert.equal((await request(port, '/p/a/v1/models')).status, 200);
+
+  const beta = await request(port, '/v1/responses', { model: 'Beta/beta-only', input: 'hi', stream: false });
+  assert.equal(beta.status, 200);
+  assert.equal(JSON.parse(beta.text).output[0].content[0].text, 'b');
+  assert.equal(seen.at(-1).group, 'b');
+  assert.equal(seen.at(-1).body.model, 'beta-only');
+
+  const unique = await request(port, '/v1/responses', { model: 'beta-only', input: 'hi', stream: false });
+  assert.equal(unique.status, 200);
+  assert.equal(seen.at(-1).group, 'b');
+
+  const alpha = await request(port, '/v1/responses', { model: 'Alpha/alpha-only', input: 'hi', stream: false });
+  assert.equal(alpha.status, 200);
+  assert.equal(seen.at(-1).group, 'a');
+  assert.equal(seen.at(-1).body.model, 'alpha-only');
+});
+
+test('单个供应商模型目录失败时同步结果显示具体供应商', { timeout: 30000 }, async (t) => {
+  const upstream = await listen(async (req, res) => {
+    for await (const _ of req) {}
+    if (req.url.startsWith('/bad/')) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ code: 'USER_INACTIVE', message: 'User account is not active' }));
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'good-model' }] }));
+  });
+  t.after(() => upstream.close());
+  const port = await freePort();
+  const root = 'http://127.0.0.1:' + upstream.address().port;
+  const good = { ...provider('good', root + '/good/v1', ['good-key']), name: '可用站' };
+  const bad = { ...provider('bad', root + '/bad/v1', ['bad-key']), name: '未激活站' };
+  const rt = runtime({ port, providers: [good, bad], defaultProviderId: 'good', autoStart: false });
+  t.after(() => rt.close());
+  await rt.call('tools.start');
+  const listed = await request(port, '/v1/models');
+  assert.equal(listed.status, 200);
+  assert.equal(listed.headers['x-spoof-models-partial'], 'true');
+  assert.deepEqual(JSON.parse(listed.text).data.map((item) => item.id), ['可用站/good-model']);
+  const synced = await rt.call('ui.syncHostModels', {});
+  assert.equal(synced.ok, false);
+  assert.equal(synced.failures.length, 1);
+  assert.equal(synced.failures[0].providerName, '未激活站');
+  assert.match(synced.failures[0].error, /401|失败/);
 });

@@ -37,7 +37,7 @@ test('运行屏、供应商屏、模型探针屏、签到屏和设置屏符合�
 });
 
 test('附件薄荷森林配色、版本缓存标记和 reduced-motion 规则来自样式表', () => {
-  assert.equal(html.split('?v=1.2.71').length - 1, 1);
+  assert.equal(html.split('?v=1.2.75').length - 1, 1);
   assert.ok(css.toLowerCase().includes('--paper:#fff'));
   assert.ok(css.toLowerCase().includes('--forest:#17382d'));
   assert.ok(css.toLowerCase().includes('--mint:#b4f378'));
@@ -80,6 +80,10 @@ test('供应商详情使用连续 select、switch 与真实 footer', () => {
   assert.match(scripts[0], /function syncProviderSelectPicker\(id\)[\s\S]*?select\.dispatchEvent\(new Event\('change'/);
   assert.match(scripts[0], /function setupProviderSelectPickers\(\)[\s\S]*?event\.key==='Escape'[\s\S]*?closeProviderSelectPickers\(true\)/);
   assert.match(html, /id="isDefaultButton"[\s\S]*?id="saveProvider"[\s\S]*?id="deleteProvider"/);
+  assert.match(html, /id="syncHostModels"[\s\S]*?id="hostModelSyncState"[\s\S]*?id="hostModelsPreview"[\s\S]*?id="hostModelsList"/);
+  assert.match(css, /\.model-chips\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(html, /供应商名\/模型名/);
+  assert.match(scripts[0], /aicode\.invoke\('ui\.syncHostModels'/);
 });
 
 test('供应商默认项位于 footer，功能项保持附件顺序', () => {

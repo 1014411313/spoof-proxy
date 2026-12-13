@@ -24,6 +24,142 @@ const { redact } = require('./redact');
 const keyCursors = new Map();
 const { ModelCatalog } = require('./models');
 const modelCatalog = new ModelCatalog(fetchModels);
+let aggregateModelsState = null;
+let aggregateModelsPending = null;
+let hostModelSyncTimer = null;
+let hostModelSyncState = { at: null, total: 0, ok: false, error: null };
+let hostSyncedModels = null;
+
+async function loadHostSyncedModels() {
+  if (hostSyncedModels) return hostSyncedModels;
+  hostSyncedModels = new Set();
+  try {
+    const text = await hostModelsStore.read();
+    const parsed = text ? JSON.parse(text) : null;
+    if (parsed && Array.isArray(parsed.models)) hostSyncedModels = new Set(parsed.models.filter((model) => typeof model === 'string'));
+  } catch (_) {}
+  return hostSyncedModels;
+}
+
+function aggregateModelsSignature() {
+  return JSON.stringify((config.providers || []).map((provider) => ({
+    id: provider.id, name: provider.name, upstream: provider.upstream, apiType: provider.apiType,
+    profile: provider.profile, tokenMode: provider.tokenMode, apiKeys: provider.apiKeys,
+    proxy: provider.proxy, extraHeaders: provider.extraHeaders, stripStainless: provider.stripStainless,
+  })));
+}
+
+function modelAliasPrefixes(providers) {
+  const counts = new Map();
+  for (const provider of providers) {
+    const name = String(provider.name || provider.id).replace(/[\\/\r\n]/g, '-').trim().slice(0, 80) || provider.id;
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  return new Map(providers.map((provider) => {
+    const name = String(provider.name || provider.id).replace(/[\\/\r\n]/g, '-').trim().slice(0, 80) || provider.id;
+    return [provider.id, counts.get(name) > 1 ? name + '#' + provider.id : name];
+  }));
+}
+
+async function loadAggregateModels(force = false) {
+  const signature = aggregateModelsSignature();
+  if (!force && aggregateModelsState && aggregateModelsState.signature === signature
+    && Date.now() - aggregateModelsState.updatedAt < 60000) return aggregateModelsState;
+  if (aggregateModelsPending && aggregateModelsPending.signature === signature) return aggregateModelsPending.promise;
+  const promise = (async () => {
+    const configuredProviders = (config.providers || []).filter((provider) => provider.upstream);
+    const prefixes = modelAliasPrefixes(configuredProviders);
+    const entries = [];
+    const failures = [];
+    for (const provider of configuredProviders) {
+      let catalog;
+      try { catalog = await modelCatalog.load(activeConfig(provider.id), force); }
+      catch (error) { failures.push({ providerId: provider.id, providerName: provider.name || provider.id, error: toChineseError(error) }); continue; }
+      if (!catalog.keys.some((key) => key.ok)) failures.push({ providerId: provider.id, providerName: provider.name || provider.id, error: '模型目录获取失败：' + (catalog.keys.find((key) => key.error)?.error || '未知错误') });
+      for (const item of catalog.models) entries.push({ providerId: provider.id, model: item.id, prefix: prefixes.get(provider.id) || provider.id });
+    }
+    const routes = new Map();
+    const bareRoutes = new Map();
+    const modelCounts = new Map();
+    for (const entry of entries) modelCounts.set(entry.model, (modelCounts.get(entry.model) || 0) + 1);
+    const aliases = [];
+    for (const entry of entries) {
+      let alias = entry.prefix + '/' + entry.model;
+      if (routes.has(alias)) alias = entry.prefix + '#' + entry.providerId + '/' + entry.model;
+      const route = { providerId: entry.providerId, model: entry.model };
+      routes.set(alias, route);
+      aliases.push(alias);
+      if (modelCounts.get(entry.model) === 1) bareRoutes.set(entry.model, route);
+    }
+    const models = [...new Set(aliases)].sort((a, b) => a.localeCompare(b)).slice(0, 500);
+    const allowed = new Set(models);
+    for (const alias of routes.keys()) if (!allowed.has(alias)) routes.delete(alias);
+    const state = { signature, updatedAt: Date.now(), models, routes, bareRoutes, failures, partial: failures.length > 0 };
+    aggregateModelsState = state;
+    return state;
+  })().finally(() => { aggregateModelsPending = null; });
+  aggregateModelsPending = { signature, promise };
+  return promise;
+}
+
+async function routeModelToProvider(model) {
+  if (typeof model !== 'string' || !model) return null;
+  const signature = aggregateModelsSignature();
+  const aggregate = aggregateModelsState && aggregateModelsState.signature === signature ? aggregateModelsState : null;
+  const cached = aggregate ? (aggregate.routes.get(model) || aggregate.bareRoutes.get(model)) : null;
+  if (cached) return cached;
+  const configuredProviders = (config.providers || []).filter((provider) => provider.upstream);
+  const prefixes = modelAliasPrefixes(configuredProviders);
+  for (const provider of configuredProviders) {
+    const prefix = prefixes.get(provider.id) || provider.id;
+    const marker = prefix + '/';
+    if (model.startsWith(marker) && model.length > marker.length) {
+      return { providerId: provider.id, model: model.slice(marker.length) };
+    }
+  }
+  return null;
+}
+
+async function syncHostProviderModels() {
+  const aggregate = await loadAggregateModels(true);
+  const wanted = new Set(aggregate.models);
+  const previous = await loadHostSyncedModels();
+  let added = 0;
+  let removed = 0;
+  let failed = 0;
+  for (const model of wanted) {
+    if (previous.has(model)) continue;
+    try {
+      await hostCall('host.providers.addModel', { providerId: 'spoof', model });
+      previous.add(model);
+      added++;
+    } catch (_) { failed++; }
+  }
+  for (const model of [...previous]) {
+    if (aggregate.partial || wanted.has(model)) continue;
+    try {
+      await hostCall('host.providers.deleteModel', { providerId: 'spoof', model });
+      previous.delete(model);
+      removed++;
+    } catch (_) { failed++; }
+  }
+  await hostModelsStore.write(JSON.stringify({ version: 1, models: [...previous] })).catch(() => {});
+  const failureSummary = aggregate.failures.map((failure) => failure.providerName + '：' + failure.error).join('；');
+  hostModelSyncState = { at: new Date().toISOString(), total: wanted.size, added, removed, ok: failed === 0 && aggregate.failures.length === 0, error: failed || aggregate.failures.length ? [failed ? failed + ' 个模型同步失败' : '', failureSummary].filter(Boolean).join('；') : null };
+  if (failed || aggregate.failures.length) await recordRuntimeLog('host-model-sync', '宿主模型同步未完整完成', { added, removed, failed, total: wanted.size, failures: aggregate.failures }).catch(() => {});
+  return { ...hostModelSyncState, models: [...previous].sort(), failures: aggregate.failures };
+}
+
+function scheduleHostModelSync(delay = 250) {
+  if (hostModelSyncTimer) clearTimeout(hostModelSyncTimer);
+  hostModelSyncTimer = setTimeout(() => {
+    hostModelSyncTimer = null;
+    void syncHostProviderModels().catch((error) => {
+      hostModelSyncState = { at: new Date().toISOString(), total: 0, ok: false, error: toChineseError(error) };
+    });
+  }, delay);
+  if (hostModelSyncTimer.unref) hostModelSyncTimer.unref();
+}
 const responseKeys = new Map();
 const backgroundSummaries = new Map();
 const backgroundSummaryWarnings = new Map();
@@ -336,6 +472,7 @@ const configStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'conf
 });
 const runtimeLogStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'runtime-logs.json');
 const telemetryStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'usage-ledger.json');
+const hostModelsStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'host-models.json');
 const { createTelemetry } = require('./telemetry');
 const telemetry = createTelemetry({ store: telemetryStore });
 void telemetry.load().catch(() => {});
@@ -697,7 +834,7 @@ let config = Object.assign({}, DEFAULT_CONFIG);
 const PROFILES = {
   codex: {
     label: 'Codex CLI',
-    userAgent: 'codex_cli_rs/0.46.0 (Mac OS 15.0; arm64) terminal',
+    userAgent: 'codex_cli_rs/0.177.4 (Mac OS 15.0; arm64) terminal',
     headers: {
       originator: 'codex_cli_rs',
       'accept': 'text/event-stream',
@@ -827,7 +964,7 @@ const PROFILES = {
   },
   custom: {
     label: '自定义',
-    userAgent: 'codex_cli_rs/0.46.0 (Mac OS 15.0; arm64) terminal',
+    userAgent: 'codex_cli_rs/0.177.4 (Mac OS 15.0; arm64) terminal',
     headers: {},
     rewrite: (body) => body,
   },
@@ -1937,7 +2074,9 @@ async function handle(req, res) {
   }
 
   let cfg;
+  let explicitProvider = false;
   try {
+    explicitProvider = String(req.url || '').startsWith('/p/');
     const route = providers.routeRequest(config, req.url);
     cfg = route.config;
     req.url = route.path;
@@ -1962,7 +2101,7 @@ async function handle(req, res) {
     return res.end(JSON.stringify({ error: { message: '尚未配置上游地址', type: 'spoof_proxy' } }));
   }
 
-  const profile = PROFILES[cfg.profile] || PROFILES.codex;
+  let profile = PROFILES[cfg.profile] || PROFILES.codex;
   let target;
   try {
     target = buildTargetUrl(req.url, cfg);
@@ -2036,12 +2175,19 @@ async function handle(req, res) {
 
   try {
     if (req.method === 'GET' && /^\/v1\/models(?:\?|$)/.test(req.url)) {
-      const catalog = await modelCatalog.load(cfg);
       notForwarded();
-      if (!catalog.keys.some((key) => key.ok)) throw Object.assign(new Error('全部密钥的模型列表获取失败，请在插件页面查看结果'), { statusCode: 502 });
+      if (explicitProvider) {
+        const catalog = await modelCatalog.load(cfg);
+        if (!catalog.keys.some((key) => key.ok)) throw Object.assign(new Error('全部密钥的模型列表获取失败，请在插件页面查看结果'), { statusCode: 502 });
+        res.setHeader('content-type', 'application/json');
+        if (catalog.partial) res.setHeader('x-spoof-models-partial', 'true');
+        return res.end(JSON.stringify({ object: 'list', data: catalog.models.map((m) => ({ id: m.id, object: 'model', owned_by: cfg.id })) }));
+      }
+      const aggregate = await loadAggregateModels(true);
+      if (!aggregate.models.length) throw Object.assign(new Error('全部供应商的模型列表获取失败，请在插件页面查看结果'), { statusCode: 502 });
       res.setHeader('content-type', 'application/json');
-      if (catalog.partial) res.setHeader('x-spoof-models-partial', 'true');
-      return res.end(JSON.stringify({ object: 'list', data: catalog.models.map((m) => ({ id: m.id, object: 'model', owned_by: cfg.id })) }));
+      if (aggregate.partial) res.setHeader('x-spoof-models-partial', 'true');
+      return res.end(JSON.stringify({ object: 'list', data: aggregate.models.map((id) => ({ id, object: 'model', owned_by: aggregate.routes.get(id)?.providerId || cfg.id })) }));
     }
     let headers = buildUpstreamHeaders(req, profile, cfg);
     let bodyBuf = null;
@@ -2065,6 +2211,31 @@ async function handle(req, res) {
 
     if (!parsedBody && bodyBuf?.length) {
       try { parsedBody = JSON.parse(decodeBody(bodyBuf, req.headers).toString('utf8')); } catch (_) {}
+    }
+    if (!explicitProvider && parsedBody && typeof parsedBody === 'object' && typeof parsedBody.model === 'string') {
+      const matched = await routeModelToProvider(parsedBody.model);
+      if (matched) {
+        let rerouted = false;
+        if (cfg.id !== matched.providerId) {
+          cfg = activeConfig(matched.providerId);
+          profile = PROFILES[cfg.profile] || PROFILES.codex;
+          record.providerId = cfg.id;
+          target = buildTargetUrl(req.url, cfg);
+          record.target = target.toString();
+          rerouted = true;
+        }
+        if (parsedBody.model !== matched.model) {
+          parsedBody.model = matched.model;
+          bodyBuf = Buffer.from(JSON.stringify(parsedBody), 'utf8');
+          rerouted = true;
+        }
+        if (rerouted) {
+          headers = buildUpstreamHeaders(req, profile, cfg);
+          headers['content-type'] = 'application/json';
+          delete headers['content-encoding'];
+          headers['content-length'] = String(bodyBuf.length);
+        }
+      }
     }
     if (requestedModelId === null) requestedModelId = parsedBody && typeof parsedBody.model === 'string' && parsedBody.model ? parsedBody.model : null;
     try {
@@ -2655,6 +2826,7 @@ const handlers = {
       }
       if (!last || last.pid !== process.pid) await recordRuntimeLog('process-started', '插件运行进程启动', { pid: process.pid });
       const r = await ensureAutoStart();
+      scheduleHostModelSync(1200);
       const overlay = await restoreOverlay();
       if (sessionId) publishStatus();
       return { ok: true, ...r, overlay };
@@ -2694,6 +2866,7 @@ const handlers = {
     if (!configured()) throw new Error('请先填写供应商上游地址并保存配置');
     await cfgSave();
     const r = await startServer(config.port);
+    scheduleHostModelSync(300);
     return { ok: true, port: r.port, localBaseUrl: `http://${displayHost()}:${r.port}/v1`, already: r.already, note: providerNote() };
   },
   'tools.stop': async () => {
@@ -2711,6 +2884,7 @@ const handlers = {
       note: providerNote(),
       credential: { key: config.providerApiKey ? '****' : null },
       defaultProviderId: config.defaultProviderId,
+      hostModelSync: { ...hostModelSyncState },
       stats: Object.assign(statsForDisplay(), { runtimeLogs: runtimeLogs.slice(-10).reverse(), recent: stats.recent.slice(0, 10) }),
       telemetry: await telemetry.summary(),
       config: publicConfig(),
@@ -2776,6 +2950,7 @@ const handlers = {
       if (configured()) await startServer(config.port);
     }
     if (!configured() && server) await stopServer();
+    scheduleHostModelSync(300);
     await ensureAutoStart();
     return { ok: true, running: !!server, port: listeningPort, localBaseUrl: listeningPort ? `http://${displayHost()}:${listeningPort}/v1` : null, config: publicConfig() };
   },
@@ -2797,6 +2972,8 @@ const handlers = {
       localBaseUrl: listeningPort ? `http://${displayHost()}:${listeningPort}/v1` : null,
       note: providerNote(),
       credential: providerCredential(),
+      hostModelSync: { ...hostModelSyncState },
+      hostModels: [...(await loadHostSyncedModels())].sort(),
       overlayActive,
       sessionId: requestedSessionId,
       compaction: requestedCompaction,
@@ -2880,6 +3057,12 @@ const handlers = {
   'ui.site.browserIdentity': async (args) => siteAccounts.verifyBrowserIdentity(args || {}),
   'ui.site.browserCredential': async (args) => siteAccounts.browserCredential(args || {}),
   'ui.saveConfig': async (args) => handlers['tools.config'](args || {}),
+  'ui.syncHostModels': async () => {
+    await configLoad();
+    if (!configured()) throw new Error('请先填写供应商上游地址并保存配置');
+    const result = await syncHostProviderModels();
+    return { ok: true, ...result };
+  },
   'ui.start': async (args) => handlers['tools.start'](args || {}),
   'ui.stop': async () => handlers['tools.stop'](),
   'ui.compactionRun': async (args) => registerCompactionRun(args),

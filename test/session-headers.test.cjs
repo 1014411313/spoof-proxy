@@ -71,5 +71,7 @@ test('档位UA和受控头过滤保持原行为', () => {
   assert.equal(result.host, undefined);
   assert.equal(result['content-length'], undefined);
   assert.match(result['user-agent'], /^codex_cli_rs\//);
+  const cliVersion = result['user-agent'].match(/^codex_cli_rs\/(\d+)\.(\d+)\.(\d+)/).slice(1).map(Number);
+  assert.ok(cliVersion[0] > 0 || (cliVersion[1] > 177 || (cliVersion[1] === 177 && cliVersion[2] >= 4)), 'Codex CLI 伪装版本必须不低于当前稳定版 0.177.4');
   assert.equal(result.accept, 'text/event-stream');
 });
