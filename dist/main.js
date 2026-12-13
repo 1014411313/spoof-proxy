@@ -102,6 +102,19 @@ async function loadAggregateModels(force = false) {
   return promise;
 }
 
+function isContinuationRequest(body, url) {
+  return !!body?.previous_response_id || /^\/v1\/responses\/[^/?]+/.test(String(url || ''));
+}
+
+async function alternateKeyForRequest(cfg, model, attempted) {
+  if (!model || !Array.isArray(cfg.apiKeys) || cfg.apiKeys.length < 2) return null;
+  let catalog;
+  try { catalog = await modelCatalog.load(cfg); } catch (_) { return null; }
+  const entry = catalog.models.find((item) => item.id === model);
+  if (!entry) return null;
+  return cfg.apiKeys.find((key) => entry.keyIds.includes(key.id) && !attempted.has(key.id)) || null;
+}
+
 async function routeModelToProvider(model) {
   if (typeof model !== 'string' || !model) return null;
   const signature = aggregateModelsSignature();
@@ -2241,6 +2254,7 @@ async function handle(req, res) {
     try {
     } catch (_) {}
     cfg.token = await selectToken(cfg, parsedBody, req);
+    cfg.tokenId = cfg.token ? cfg.apiKeys.find((key) => key.value === cfg.token)?.id || null : null;
     const rewritten = shouldRewrite(req.url, cfg) && parsedBody;
     headers = buildUpstreamHeaders(req, profile, cfg);
     if (rewritten) { delete headers['content-encoding']; headers['content-type'] = 'application/json'; }
@@ -2300,6 +2314,40 @@ async function handle(req, res) {
     let upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg, abortController.signal);
     const upstreamProtocol = telemetryProtocolFor(target, cfg);
     let responseContentType = String(upstreamRes.headers['content-type'] || '');
+    const failoverStatuses = new Set([401, 402, 403, 429]);
+    if (failoverStatuses.has(upstreamRes.statusCode) && !isContinuationRequest(parsedBody, req.url)
+      && cfg.apiKeys.length > 1 && typeof parsedBody?.model === 'string') {
+      const attempted = new Set(cfg.tokenId ? [cfg.tokenId] : []);
+      const failovers = [];
+      while (failoverStatuses.has(upstreamRes.statusCode)) {
+        const nextKey = await alternateKeyForRequest(cfg, parsedBody.model, attempted);
+        if (!nextKey) break;
+        const failed = {
+          statusCode: upstreamRes.statusCode,
+          headers: { ...(upstreamRes.headers || {}) },
+          transport: upstreamRes.transport,
+          body: null,
+        };
+        try { failed.body = await bufferErrorResponse(upstreamRes); } catch (_) { break; }
+        attempted.add(nextKey.id);
+        cfg.token = nextKey.value;
+        cfg.tokenId = nextKey.id;
+        headers = buildUpstreamHeaders(req, profile, cfg);
+        headers['content-type'] = 'application/json';
+        delete headers['content-encoding'];
+        if (bodyBuf) headers['content-length'] = String(bodyBuf.length);
+        failovers.push({ from: failed.statusCode, keyId: nextKey.id });
+        try {
+          upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg, abortController.signal);
+        } catch (_) {
+          upstreamRes = syntheticBodyResponse(failed, failed.body || Buffer.from('{}'), { ...(failed.headers || {}), 'content-length': String((failed.body || Buffer.from('{}')).length) });
+          upstreamRes.statusCode = failed.statusCode;
+          break;
+        }
+        responseContentType = String(upstreamRes.headers['content-type'] || '');
+      }
+      if (failovers.length) record.keyFailovers = failovers;
+    }
     if (upstreamRes.statusCode === 400 && !isStream && parsedBody && typeof parsedBody === 'object'
       && /(^|\/)responses\/?$/.test(String(req.url || '').split('?')[0])) {
       const originalHeaders = { ...(upstreamRes.headers || {}) };

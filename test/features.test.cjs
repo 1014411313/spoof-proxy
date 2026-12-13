@@ -301,6 +301,7 @@ test('HTTP 聚合模型接口、按模型选密钥与失败密钥隔离', async 
 test('未压缩与压缩炸弹请求均限制为 16 MiB，超限返回 413 且不转发', async (t) => {
   let forwarded = 0;
   const upstream = await listen(async (req, res) => {
+    if (req.method === 'GET' && req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end('{"data":[]}'); }
     forwarded++;
     for await (const _ of req) {}
     res.end('{}');
@@ -723,4 +724,51 @@ test('单个供应商模型目录失败时同步结果显示具体供应商', { 
   assert.equal(synced.failures.length, 1);
   assert.equal(synced.failures[0].providerName, '未激活站');
   assert.match(synced.failures[0].error, /401|失败/);
+});
+
+test('多密钥上游 403 时自动切换到可用密钥', { timeout: 30000 }, async (t) => {
+  const crypto = require('node:crypto');
+  const attempts = [];
+  const upstream = await listen(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (req.method === 'GET' && req.url.endsWith('/v1/models')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ data: [{ id: 'billing-model' }] }));
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const key = req.headers.authorization;
+    attempts.push({ key, model: body.model });
+    if (key === 'Bearer bad-key') {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: 'insufficient dedicated balance for this group', type: 'billing_error' } }));
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      id: 'resp_good_key', object: 'response', status: 'completed', model: body.model,
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'good-key-ok' }] }],
+    }));
+  });
+  t.after(() => upstream.close());
+  let sessionId = '';
+  for (let index = 0; index < 100; index++) {
+    const candidate = 'billing-session-' + index;
+    if (crypto.createHash('sha256').update(candidate).digest().readUInt32BE(0) % 2 === 0) { sessionId = candidate; break; }
+  }
+  assert.ok(sessionId);
+  const port = await freePort();
+  const rt = runtime({
+    port,
+    providers: [provider('billing', 'http://127.0.0.1:' + upstream.address().port + '/v1', ['bad-key', 'good-key'])],
+    defaultProviderId: 'billing',
+    autoStart: false,
+  });
+  t.after(() => rt.close());
+  await rt.call('tools.start');
+  const response = await request(port, '/v1/responses', { model: 'billing-model', input: 'hi', stream: false }, { headers: { 'session-id': sessionId } });
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse(response.text).output[0].content[0].text, 'good-key-ok');
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].key, 'Bearer bad-key');
+  assert.equal(attempts[1].key, 'Bearer good-key');
 });

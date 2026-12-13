@@ -101,6 +101,7 @@ function sse(model) {
 
 test('响应模型识别及 responseModelSource 来源语义', { timeout: 20000 }, async (t) => {
   const upstream = await listen((req, res) => {
+    if (req.method === 'GET' && req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end('{"data":[]}'); }
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
