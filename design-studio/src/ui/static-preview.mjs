@@ -13,7 +13,7 @@ const SVG = 'http://www.w3.org/2000/svg'
 const HTML_TAGS = new Set('head body style main header footer aside section nav article address div span p h1 h2 h3 h4 h5 h6 hgroup hr br wbr a abbr b bdi bdo blockquote cite code data dd del dfn dl dt em figure figcaption i ins kbd mark ol pre q rp rt ruby s samp small strong sub sup time u ul li var table caption col colgroup thead tbody tfoot tr th td details summary fieldset legend label input textarea select option optgroup button progress meter picture img'.split(' '))
 const SVG_TAGS = new Set('svg g defs path rect circle ellipse line polyline polygon text tspan linearGradient radialGradient stop clipPath'.split(' '))
 const ATTRIBUTES = new Set('id class lang dir title role hidden width height alt open type value placeholder checked selected disabled readonly multiple rows cols colspan rowspan size start reversed max min step'.split(' '))
-const SVG_ATTRIBUTES = new Set('viewBox preserveAspectRatio d x y x1 y1 x2 y2 cx cy r rx ry points fill fill-rule opacity fill-opacity stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity transform offset stop-color stop-opacity gradientUnits text-anchor font-size font-weight'.split(' '))
+const SVG_ATTRIBUTES = new Set('viewBox preserveAspectRatio d x y x1 y1 x2 y2 cx cy r rx ry points fill fill-rule opacity fill-opacity stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity transform offset stop-color stop-opacity gradientUnits gradientTransform spreadMethod fx fy fr clip-path clipPathUnits clip-rule text-anchor font-size font-weight'.split(' '))
 const RASTER = /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/]+={0,2}$/i
 const RESOURCE_CSS = /\\|\/\*|@|(?:url|src|image|image-set|paint|expression|element)\s*\(|(?:javascript|vbscript|https?|file|blob|data):/i
 
@@ -37,10 +37,14 @@ function staticSource(srcdoc) {
   return source
 }
 
+function localPaint(name, value) {
+  return ['fill', 'stroke', 'clip-path'].includes(name) && /^url\(\s*(["']?)#[\w.-]+\1\s*\)$/i.test(value.trim())
+}
+
 function cleanDeclarations(style) {
   for (const name of Array.from(style)) {
     if (/^(?:-webkit-)?(?:animation|transition|behavior|cursor|filter|backdrop-filter)/i.test(name)
-      || RESOURCE_CSS.test(style.getPropertyValue(name))) style.removeProperty(name)
+      || (RESOURCE_CSS.test(style.getPropertyValue(name)) && !localPaint(name, style.getPropertyValue(name)))) style.removeProperty(name)
   }
   return style.cssText
 }
@@ -85,7 +89,7 @@ function staticMarkup(doc, source) {
       const { name, value } = attribute
       if (name === 'style') node.setAttribute('style', cleanDeclarations(node.style))
       else if (name === 'src' && node.localName === 'img' && RASTER.test(value)) continue
-      else if (!ATTRIBUTES.has(name) && !(svg && SVG_ATTRIBUTES.has(name) && !RESOURCE_CSS.test(value))) node.removeAttributeNode(attribute)
+      else if (!ATTRIBUTES.has(name) && !(svg && SVG_ATTRIBUTES.has(name) && (!RESOURCE_CSS.test(value) || localPaint(name, value)))) node.removeAttributeNode(attribute)
     }
     if (node.localName === 'style') {
       sheet.replaceSync(node.textContent)
@@ -130,7 +134,7 @@ export async function createStaticPreview(doc, srcdoc, { width, height, signal, 
     throw new Error('静态预览尺寸超限：边长 64–4096 像素，总计最多 4194304 像素。')
   }
   const markup = staticMarkup(doc, staticSource(srcdoc))
-  const svg = `<svg xmlns="${SVG}" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${markup}</foreignObject></svg>`
+  const svg = `<svg xmlns="${SVG}" width="${width}" height="${height}" style="all:initial!important;width:${width}px!important;height:${height}px!important"><foreignObject width="100%" height="100%">${markup}</foreignObject></svg>`
   const source = await loadImage(doc, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, width, height, signal)
   const canvas = doc.createElement('canvas')
   let png

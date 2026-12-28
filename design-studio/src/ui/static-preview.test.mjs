@@ -68,6 +68,19 @@ function inertTemplate() {
   return { html, template }
 }
 
+test('快照保留本页渐变和裁剪，拒绝外部引用', async () => {
+  const { html, template } = inertTemplate()
+  const attributes = Object.entries({ fill: 'url(#sky)', 'clip-path': 'url("#edge")', stroke: 'url(https://example.invalid/a#x)' }).map(([name, value]) => ({ name, value }))
+  const node = { namespaceURI: 'http://www.w3.org/2000/svg', localName: 'rect', attributes,
+    removeAttributeNode(attr) { attributes.splice(attributes.indexOf(attr), 1) } }
+  html.querySelectorAll = () => [node]
+  const stop = new Error('serialization')
+  class XMLSerializer { serializeToString() { throw stop } }
+  const doc = { defaultView: { XMLSerializer, CSSStyleSheet: class {} }, createElement: () => template }
+  await assert.rejects(createStaticPreview(doc, srcdoc, size), error => error === stop)
+  assert.deepEqual(attributes.map(a => a.name), ['fill', 'clip-path'])
+})
+
 test('static serialization receives only a valid root state, never a comment or child state', async () => {
   for (const [attribute, expected] of [[' data-state="paid"', { 'data-state': 'paid' }], ['', {}], [' data-state="bad value"', {}]]) {
     const page = await packageWorkspacePreview({

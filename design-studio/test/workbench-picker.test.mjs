@@ -175,6 +175,32 @@ test('多选可定位、再次点按取消，最多保留 24 项，修改回调�
   assert.match(notices.at(-1), /24/)
 })
 
+test('仅触摸事件也能实时框选，同模式同步不打断，松手只提交一次', () => {
+  const { picker, window, shapes, current, legacy } = setup()
+  picker.mode('box')
+  const touch = (name, x, y) => {
+    const point = { identifier: 0, clientX: x, clientY: y }
+    window.emit('touch' + name, { touches: name === 'end' ? [] : [point], changedTouches: [point], cancelable: true, preventDefault() {} })
+  }
+  touch('start', 190, 80); touch('move', 5, 20)
+  assert.ok(shapes().some(el => el.getAttribute('stroke-dasharray') === '6 4'))
+  picker.sync()
+  touch('end', 5, 20)
+  assert.deepEqual(current().region, { x: 5, y: 70, width: 185, height: 60 })
+  touch('start', 30, 40); touch('cancel', 10, 10); touch('end', 10, 10)
+  assert.equal(legacy.length, 1)
+})
+
+test('框选重复同步不取消指针拖动，切换操作模式会取消', () => {
+  const { picker, window, legacy } = setup()
+  picker.mode('box')
+  const fire = (name, x) => window.emit(name, { pointerId: 1, button: 0, clientX: x, clientY: x, preventDefault() {} })
+  fire('pointerdown', 10); picker.sync(); fire('pointerup', 90)
+  assert.equal(legacy.length, 1)
+  fire('pointerdown', 10); picker.mode('operate'); fire('pointerup', 90)
+  assert.equal(legacy.length, 1)
+})
+
 test('逆向框选按完整包围判断，不重复包含后代；空白框仍保留真实区域；取消手势不提交', () => {
   const { picker, drag, current, shapes, legacy, notices } = setup()
   picker.mode('box')

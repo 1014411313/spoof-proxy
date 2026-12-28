@@ -135,6 +135,13 @@ test('绑定回执迟到时，页面即使字段相同但引用已更换也不�
   assert.equal(pages.length, 1)
 })
 
+test('浮窗框选尺寸与工作台一致，分数起点不扩大选区', async t => {
+  const { state, calls, bridge } = setup(t)
+  state.region = { x: 104.2, y: 490.3, width: 206.1, height: 120.2 }
+  await bridge.syncDock()
+  assert.deepEqual(calls.at(-1)[1].rect, { x: 104, y: 490, width: 206, height: 120 })
+})
+
 test('画布同步仅传当前画幅和限定字段；多选合并，框选优先并裁剪，清空不重复推送', async t => {
   const { state, screens, calls, pages, bridge } = setup(t)
   assert.equal(await bridge.syncDock(), true)

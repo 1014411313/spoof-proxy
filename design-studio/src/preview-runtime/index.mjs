@@ -1278,7 +1278,7 @@ export const DEFAULT_PICKER_BRIDGE = String.raw`(() => {
   };
   const pin = event => page(point(event));
   window.addEventListener('pointerdown', event => {
-    if (!drawing()) return;
+    if (!drawing() || drag?.touchId !== undefined) return;
     if (event.isPrimary === false || event.button !== 0 || drag) return cancelDrag();
     event.preventDefault();
     const kind = tool === 'mark' ? ink : tool;
@@ -1298,6 +1298,9 @@ export const DEFAULT_PICKER_BRIDGE = String.raw`(() => {
   window.addEventListener('pointerup', event => {
     if (!drag || event.pointerId !== drag.id) return;
     event.preventDefault();
+    finishDrag(event);
+  }, true);
+  function finishDrag(event) {
     const m = drag;
     drag = null;
     m.b = pin(event);
@@ -1314,7 +1317,7 @@ export const DEFAULT_PICKER_BRIDGE = String.raw`(() => {
     if (marks.length >= 16 || notes().length + describe(m).length + 1 > 850) { render(); notice('marks'); return; }
     marks.push(m);
     publish();
-  }, true);
+  }
   const clear = () => {
     reset(); selected = []; layers = []; focus = region = pulse = null; marks = []; flashes = []; info = ''; tap = null;
     window.clearTimeout(timer);
@@ -1326,6 +1329,7 @@ export const DEFAULT_PICKER_BRIDGE = String.raw`(() => {
     const data = message.payload;
     if (message.type === 'mode' || message.type === 'clear') {
       if (!fields(data, ['name', 'zoom']) || !tools.includes(data.name) || !Number.isFinite(data.zoom) || data.zoom < 0.05 || data.zoom > 10) return;
+      if (message.type === 'mode' && tool === 'box' && data.name === tool && zoom === data.zoom && epoch === message.epoch && drag) return;
       tool = data.name; zoom = data.zoom; epoch = message.epoch; tap = null; picking = false;
       if (message.type === 'clear') { ink = 'circle'; label = ''; clear(); }
       else cancelDrag();
@@ -1371,17 +1375,41 @@ export const DEFAULT_PICKER_BRIDGE = String.raw`(() => {
     && Math.hypot(touch.clientX - tap.touch.clientX, touch.clientY - tap.touch.clientY) <= 12;
   window.addEventListener('touchstart', (event) => {
     tap = null;
+    if (tool === 'box') {
+      if (event.cancelable) event.preventDefault();
+      if (event.touches.length !== 1) return cancelDrag();
+      const finger = event.touches[0];
+      const p = pin(finger);
+      // 同一次触屏手势也可能先触发 pointerdown，只保留触摸序列负责提交。
+      drag = { touchId: finger.identifier, a: p, b: p, kind: 'box' };
+      return render();
+    }
     if ((!picking && tool === 'operate') || drawing() || event.touches.length !== 1) return;
     const element = target(event);
     if (element && (tool !== 'operate' || element.closest('button:disabled, input:disabled, select:disabled, textarea:disabled'))) {
       tap = { element, touch: event.touches[0], time: event.timeStamp };
     }
-  }, { capture: true, passive: true });
+  }, { capture: true, passive: false });
   window.addEventListener('touchmove', (event) => {
+    if (drag?.touchId !== undefined) {
+      if (event.cancelable) event.preventDefault();
+      if (event.touches.length !== 1 || event.touches[0].identifier !== drag.touchId) return cancelDrag();
+      drag.b = pin(event.touches[0]);
+      return schedule();
+    }
     if (tap && (event.touches.length !== 1 || !withinTap(event.touches[0]))) tap = null;
-  }, { capture: true, passive: true });
-  window.addEventListener('touchcancel', () => { tap = null; }, true);
+  }, { capture: true, passive: false });
+  window.addEventListener('touchcancel', () => {
+    tap = null;
+    if (drag?.touchId !== undefined) cancelDrag();
+  }, true);
   window.addEventListener('touchend', (event) => {
+    if (drag?.touchId !== undefined) {
+      if (event.cancelable) event.preventDefault();
+      const finger = event.changedTouches[0];
+      if (event.touches.length || finger?.identifier !== drag.touchId) return cancelDrag();
+      return finishDrag(finger);
+    }
     if (!tap) return;
     const touch = event.changedTouches[0];
     const valid = (picking || tool !== 'operate') && event.cancelable && !event.touches.length && target(event) === tap.element

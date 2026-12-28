@@ -28,6 +28,10 @@ function dockRect(box, width, incoming = false) {
 
 function dockPayload({ path, width = 393 }, { fingerprint, items = [], region, ai, refs = [] }) {
   const boxes = (region ? [region] : items.map(item => item.rect)).map(box => dockRect(box, width)).filter(Boolean)
+  if (region && boxes.length && region.x >= 0 && region.y >= 0 && region.x + region.width <= width && region.y + region.height <= 32768) {
+    const w = Math.max(1, Math.round(region.width)), h = Math.max(1, Math.round(region.height))
+    boxes[0] = { x: Math.min(width - w, Math.round(region.x)), y: Math.min(32768 - h, Math.round(region.y)), width: w, height: h }
+  }
   let rect = null, name = '已选区域'
   if (boxes.length) {
     const x = Math.min(...boxes.map(box => box.x)), y = Math.min(...boxes.map(box => box.y))
