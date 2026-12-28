@@ -14,6 +14,7 @@ async function fixture(t, { componentSource = false, manifestDeclaresComponentSo
   const root = path.join(parent, 'plugin')
   await mkdir(root, { recursive: true })
   await cp(path.join(projectRoot, 'plugin.json'), path.join(root, 'plugin.json'))
+  await cp(path.join(projectRoot, 'icons'), path.join(root, 'icons'), { recursive: true })
   await cp(path.join(projectRoot, 'LICENSE'), path.join(root, 'LICENSE'))
   await cp(path.join(projectRoot, 'THIRD_PARTY_NOTICES.md'), path.join(root, 'THIRD_PARTY_NOTICES.md'))
   await cp(path.join(projectRoot, 'dist'), path.join(root, 'dist'), { recursive: true })

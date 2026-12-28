@@ -6,7 +6,7 @@
     "default": "Design Studio",
     "zh-CN": "设计工作台"
   },
-  "version": "1.0.7",
+  "version": "1.0.8",
   "publisher": "mi",
   "repository": "https://github.com/1014411313/spoof-proxy",
   "description": {
@@ -14,7 +14,7 @@
     "zh-CN": "在 AiCode 内置浏览器打开手机设计工作台，试用本地网页、点选编辑、对照聊天并导出副本。工作台由本机服务连接，支持手动停止。"
   },
   "license": "MIT",
-  "icon": "tool",
+  "icon": "icons/design-studio.png",
   "engines": {
     "pluginApi": "^1.0.0"
   },

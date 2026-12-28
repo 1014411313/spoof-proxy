@@ -53,6 +53,7 @@ test('creates a deterministic whitelist ZIP and refuses to overwrite it', async 
     [...(await filesUnder(path.join(projectRoot, 'schemas'))).keys()].map(relative => `schemas/${relative}`).sort(),
   )
   assert.ok(firstEntries.includes('plugin.json'))
+  assert.deepEqual(firstEntries.filter(entry => entry.startsWith('icons/')), ['icons/design-studio.png'])
   assert.ok(firstEntries.includes('LICENSE'))
   assert.ok(firstEntries.includes('THIRD_PARTY_NOTICES.md'))
   assert.ok(firstEntries.includes('dist/main.js'))

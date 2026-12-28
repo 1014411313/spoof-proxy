@@ -403,6 +403,7 @@ async function collectPackageFiles(root, manifest) {
     files.set(safe, await regularFile(root, safe, context))
   }
   await add('plugin.json', 'package root')
+  if (/^icons\/[\w-]+\.(?:png|webp)$/i.test(manifest.icon)) await add(manifest.icon, 'plugin.json icon')
   await add('LICENSE', 'root license')
   await add('THIRD_PARTY_NOTICES.md', 'root third-party notices')
   const references = collectManifestReferences(manifest)
