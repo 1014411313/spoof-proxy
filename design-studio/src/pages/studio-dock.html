@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>项目对照 · Design Studio</title>
+  <link rel="stylesheet" href="/__aicode/theme.css">
+  <link rel="stylesheet" href="./studio-launch.css">
+  <link rel="stylesheet" href="./studio-dock.css">
+</head>
+<body class="dock">
+  <main class="dock-window" aria-label="悬浮项目对照">
+    <header class="dock-bar">
+      <div id="drag-region" title="拖动标题移动悬浮窗">
+        <svg aria-hidden="true" width="12" height="20" viewBox="0 0 12 20" fill="currentColor">
+          <circle cx="2" cy="3" r="1.5"/><circle cx="10" cy="3" r="1.5"/>
+          <circle cx="2" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/>
+          <circle cx="2" cy="17" r="1.5"/><circle cx="10" cy="17" r="1.5"/>
+        </svg>
+        <div class="dock-heading">
+          <h1>项目对照</h1>
+          <p id="title">等待工作台</p>
+        </div>
+      </div>
+      <button type="button" class="icon-button" id="dock-size" aria-label="展开选区工具" aria-pressed="false" hidden>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10V4h6m4 16h6v-6M4 4l6 6m4 4 6 6"/></svg>
+      </button>
+      <button type="button" class="icon-button" id="fold" aria-expanded="true" aria-controls="viewer" aria-label="收起悬浮窗" disabled>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>
+      </button>
+      <button type="button" class="icon-button" id="close" aria-label="关闭悬浮窗" disabled>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div id="viewer">
+      <section class="dock-stage" id="dock-stage" aria-label="项目预览">
+        <div id="dock-live" tabindex="0" role="group" aria-label="受限实时预览" hidden>
+          <div id="dock-viewport">
+            <div id="dock-paper"></div>
+            <div id="dock-hit" aria-hidden="true"></div>
+            <div id="dock-marker" aria-hidden="true" hidden></div>
+          </div>
+        </div>
+        <img id="frame" alt="当前项目的静态画面" hidden>
+        <div class="dock-empty" id="empty">
+          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m3 17 5-5 3 3 5-6 5 6"/><circle cx="8" cy="8" r="1"/></svg>
+          <strong id="empty-title">等待项目画面</strong>
+          <span>在工作台打开项目后，回来边聊边看。</span>
+        </div>
+      </section>
+      <div id="dock-tools" hidden>
+        <div class="dock-tool-row" role="group" aria-label="页面与选区工具">
+          <button type="button" id="dock-prev" aria-label="上一页">‹</button>
+          <span id="dock-position" aria-live="polite"></span>
+          <button type="button" id="dock-next" aria-label="下一页">›</button>
+          <button type="button" id="dock-pick" aria-pressed="true">点选</button>
+          <button type="button" id="dock-box" aria-pressed="false">框选</button>
+          <button type="button" id="dock-out" aria-label="缩小">−</button>
+          <button type="button" id="dock-in" aria-label="放大">+</button>
+        </div>
+        <div id="dock-prompt">
+          <button type="button" id="dock-clear" aria-label="取消选区" hidden>×</button>
+          <p id="dock-target" role="status"></p>
+          <button type="button" id="dock-add" class="button button-primary" disabled>带入草稿</button>
+        </div>
+      </div>
+      <div class="dock-feedback">
+        <p class="dock-notice" id="dock-context" hidden></p>
+        <p class="dock-notice" id="status" role="status" aria-live="polite">正在连接工作台…</p>
+        <p class="dock-notice" id="browser-status" role="status" hidden></p>
+        <section class="approval dock-approval" id="approval" aria-labelledby="approval-title" hidden>
+          <p>浏览器请求授权</p>
+          <h2 id="approval-title" aria-live="polite" aria-atomic="true"></h2>
+          <div class="dock-actions">
+            <button type="button" class="button button-secondary" id="reject" aria-describedby="approval-title" disabled>拒绝</button>
+            <button type="button" class="button button-primary" id="allow" aria-describedby="approval-title" disabled>仅允许一次</button>
+          </div>
+        </section>
+      </div>
+      <div class="dock-actions">
+        <button type="button" class="button button-secondary" id="refresh" disabled>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
+          刷新
+        </button>
+        <button type="button" class="button button-primary" id="open" disabled>
+          回工作台
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+        </button>
+      </div>
+    </div>
+  </main>
+  <script src="/__aicode/aicode.js"></script>
+  <script type="module" src="./studio-dock.js"></script>
+  <script type="module" src="./studio-launch.js"></script>
+</body>
+</html>

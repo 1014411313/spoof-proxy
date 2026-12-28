@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>设计工作台 · Design Studio</title>
+  <link rel="stylesheet" href="/__aicode/theme.css">
+  <link rel="stylesheet" href="./studio-launch.css">
+</head>
+<body class="launch">
+  <main class="launch-content">
+    <header class="launch-header">
+      <div class="brand">
+        <svg aria-hidden="true" width="38" height="38" viewBox="0 0 38 38" fill="none">
+          <rect width="38" height="38" rx="12" fill="currentColor" fill-opacity=".15"/>
+          <path d="m8 23 11 6 11-6M8 18l11 6 11-6" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+          <path d="m8 13 11-6 11 6-11 6Z" fill="currentColor"/>
+        </svg>
+        Design Studio
+      </div>
+      <button type="button" class="icon-button" id="refresh" aria-label="刷新服务状态" disabled>
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
+      </button>
+    </header>
+    <section class="service-card" aria-labelledby="headline">
+      <div class="overview">
+        <div>
+          <h1 id="headline">设计工作台</h1>
+          <p class="workspace" id="workspace">正在确认工作区…</p>
+        </div>
+        <svg class="blueprint" aria-hidden="true" width="86" height="66" viewBox="0 0 86 66" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.6">
+          <path d="M1 5h83M1 59h83M6 1v64M80 1v64" opacity=".4" stroke-dasharray="1 4"/>
+          <rect x="6" y="5" width="64" height="44" rx="6" fill="currentColor" fill-opacity=".1"/>
+          <path d="M6 16h64M15 11h1m5 0h1m5 0h1M14 24h25m-25 6h19m-19 6h11"/>
+          <path d="M40 54h7M37 59h14" opacity=".55"/>
+          <rect x="53" y="20" width="27" height="39" rx="5" fill="var(--surface)"/>
+          <rect x="58" y="25" width="17" height="14" rx="2" fill="currentColor" fill-opacity=".32" stroke="none"/>
+          <path d="M58 45h17m-17 5h10m-4 5h5"/>
+        </svg>
+      </div>
+      <section class="session-picker" id="session-picker" aria-labelledby="session-heading" hidden>
+        <h2 id="session-heading">按会话打开</h2>
+        <div class="session-controls">
+          <select id="session-select" aria-label="选择主会话" aria-describedby="session-status" disabled>
+            <option value="">请选择主会话</option>
+          </select>
+          <button type="button" class="button button-primary" id="session-find" aria-controls="session-results" disabled>查找并打开</button>
+        </div>
+        <div class="session-feedback">
+          <p id="session-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <button type="button" class="button button-secondary" id="session-retry" aria-describedby="session-status" hidden disabled>重试</button>
+        </div>
+        <div class="session-results" id="session-results" hidden></div>
+      </section>
+      <dl class="signals">
+        <div><dt>本地服务</dt><dd id="running">检测中</dd></div>
+        <div><dt>浏览器</dt><dd id="connected">检测中</dd></div>
+        <div><dt>悬浮对照</dt><dd id="dock-state">检测中</dd></div>
+      </dl>
+      <p id="status" role="status" aria-live="polite">正在读取工作台状态…</p>
+      <section class="approval" id="approval" aria-labelledby="approval-title" hidden>
+        <p>浏览器请求授权</p>
+        <h2 id="approval-title"></h2>
+        <p id="approval-summary"></p>
+        <div class="row">
+          <button type="button" class="button button-secondary" id="reject" disabled>拒绝</button>
+          <button type="button" class="button button-primary" id="allow" disabled>仅允许这次</button>
+        </div>
+      </section>
+      <button type="button" class="button button-primary" id="open" disabled>
+        <span id="open-label">打开工作台</span>
+        <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+      </button>
+      <p class="hint">标签就绪后，返回 AiCode，点「浏览器」查看和编辑。</p>
+    </section>
+    <section class="option" aria-labelledby="dock-heading">
+      <div>
+        <h2 id="dock-heading">与聊天同屏对照</h2>
+        <p>悬浮显示项目画面，可拖动、收起或刷新。</p>
+      </div>
+      <button type="button" class="button button-secondary" id="dock" aria-pressed="false" disabled>打开悬浮窗</button>
+    </section>
+    <section class="option" aria-labelledby="back-heading">
+      <div>
+        <h2 id="back-heading">继续聊天</h2>
+        <p>如需停止服务，请先展开下方选项。</p>
+      </div>
+      <button type="button" class="button button-secondary" id="back" disabled>返回 AiCode</button>
+    </section>
+    <details id="more">
+      <summary>手动连接与停止服务</summary>
+      <p>标签未能自动打开时，复制临时链接，粘贴到 AiCode「浏览器」地址栏。链接 90 秒内有效，仅限使用一次，请勿分享。</p>
+      <div class="row">
+        <button type="button" class="button button-secondary" id="copy" disabled>复制临时链接</button>
+        <button type="button" class="button button-quiet" id="stop" aria-expanded="false" aria-controls="confirm-stop" disabled>停止服务</button>
+      </div>
+      <p id="more-status" role="status" hidden></p>
+      <section id="confirm-stop" class="approval" aria-labelledby="stop-title" hidden>
+        <h2 id="stop-title">停止工作台服务？</h2>
+        <p>浏览器和悬浮窗将无法再更新项目画面。请先保存正在编辑的内容。</p>
+        <div class="row">
+          <button type="button" class="button button-secondary" id="cancel">取消</button>
+          <button type="button" class="button button-danger" id="confirm" disabled>确认停止</button>
+        </div>
+      </section>
+    </details>
+  </main>
+  <script src="/__aicode/aicode.js"></script>
+  <script src="./studio-sessions.js"></script>
+  <script src="./studio-launch.js"></script>
+</body>
+</html>

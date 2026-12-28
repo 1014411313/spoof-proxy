@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "描述想找的画面。64 张示例图由 OrderG-X 用 AI 生成（CC0 1.0），不是实拍照片。「素材」和「图库」可看离线缩略图，助手只返回文字记录，不提供图片路径。 / Describe the scene. The 64 examples by OrderG-X are AI-generated (CC0 1.0), not real photographs. View offline thumbnails in Assets or Gallery. This tool returns text only, without image paths.",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "kind": {
+      "type": "string",
+      "description": "留空或选 photo 查示例图。object、texture、art 是保留选项，助手查不到这些藏品，请到「素材」或「图库」查看。 / Omit or use photo for example images. The reserved options object, texture and art return no results. Browse these museum images in Assets or Gallery.",
+      "enum": [
+        "photo",
+        "object",
+        "texture",
+        "art"
+      ]
+    },
+    "dir": {
+      "type": "string",
+      "description": "请省略此项。助手只查自带的示例图，不读写项目目录；传入 dir 会被拒绝。 / Omit this field. Only bundled examples are searched. Workspace folders are not read or written; supplying dir is rejected.",
+      "maxLength": 4096
+    },
+    "count": {
+      "type": "integer",
+      "description": "返回数量，范围 1–8，默认 3。 / Number of results, from 1 to 8; defaults to 3.",
+      "minimum": 1,
+      "maximum": 8,
+      "default": 3
+    },
+    "ratio": {
+      "type": "string",
+      "description": "筛选素材的横竖构图比例。 / Filter by landscape, portrait, or square composition.",
+      "enum": [
+        "landscape",
+        "portrait",
+        "square"
+      ]
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "additionalProperties": false
+}

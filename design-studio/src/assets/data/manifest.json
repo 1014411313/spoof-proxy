@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "schema": "aicode-neutral-assets/v1",
+  "offline": true,
+  "upstream": {
+    "name": "dsh-design-studio",
+    "version": "2.12.0",
+    "repository": "https://github.com/OrderG-X/dsh-design-studio",
+    "vendorPath": "vendor/dsh-design-studio",
+    "revision": "21976f4",
+    "license": "MIT",
+    "note": "Catalog data is a snapshot of the listed upstream files. Offline previews are bundled for icons, sample photos and museum images. Original assets and motion/frame source files are resolved separately through a package root or build-time asset mapping."
+  },
+  "collections": {
+    "icon": {
+      "index": "icons-index.json",
+      "sourceFile": "vendor/dsh-design-studio/lib/icons-index.json",
+      "inlineIndex": "icons-builtin.json",
+      "entries": "icons",
+      "count": 1506,
+      "package": "dsh-design-icons",
+      "packageVersion": "1.0.0",
+      "license": "MIT",
+      "sources": {
+        "tabler": "https://github.com/tabler/tabler-icons",
+        "phosphor": "https://github.com/phosphor-icons/core"
+      },
+      "availability": "metadata-bundled-assets-package-mapped"
+    },
+    "font": {
+      "index": "fonts-index.json",
+      "sourceFile": "vendor/dsh-design-studio/lib/fonts-index.json",
+      "entries": "fonts",
+      "count": 18,
+      "package": "dsh-design-fonts",
+      "packageVersion": "1.0.0",
+      "license": "OFL-1.1",
+      "availability": "metadata-bundled-assets-package-mapped"
+    },
+    "photo": {
+      "index": "photos-index.json",
+      "sourceFile": "vendor/dsh-design-studio/lib/photos-index.json",
+      "entries": "photos",
+      "count": 64,
+      "package": "dsh-design-photos",
+      "packageVersion": "1.0.0",
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseNote": "据 dsh-design-photos 原包 README，OrderG-X 用 OpenAI 的图像工具生成并筛选了这些 AI 示例图。它们不是实拍照片，上线前请换成真实照片。在可主张权利的范围内按 CC0 1.0 发布，不作任何保证。",
+      "source": { "name": "dsh-design-photos", "author": "OrderG-X" },
+      "availability": "metadata-bundled-assets-package-mapped"
+    },
+    "material": {
+      "index": "materials-index.json",
+      "sourceFile": "vendor/dsh-design-studio/lib/materials-index.json",
+      "entries": "items",
+      "count": 199,
+      "package": "dsh-design-materials-{kind}",
+      "packageVersion": "1.0.0",
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "source": "https://www.clevelandart.org/open-access",
+      "availability": "metadata-bundled-assets-package-mapped"
+    },
+    "style": {
+      "index": "styles.json",
+      "sourceFile": "vendor/dsh-design-studio/lib/styles.js",
+      "entries": "styles",
+      "count": 20,
+      "package": "aicode-design-studio-assets",
+      "license": "MIT",
+      "availability": "metadata-and-style-records-bundled"
+    },
+    "embedded-style": {
+      "index": "styles.json",
+      "sourceFile": "vendor/dsh-design-studio/lib/styles.js",
+      "entries": "embeddedStyles",
+      "count": 5,
+      "package": "aicode-design-studio-assets",
+      "license": "MIT",
+      "availability": "metadata-and-style-records-bundled"
+    },
+    "motion": {
+      "index": "motion.json",
+      "sourceFile": "vendor/dsh-design-studio/lib/motion.js",
+      "entries": "components",
+      "count": 168,
+      "package": "dsh-design-studio",
+      "license": "MIT",
+      "availability": "catalog-bundled-source-package-mapped"
+    },
+    "frame": {
+      "index": "frames.json",
+      "sourceFile": "vendor/dsh-design-studio/skills/ui-design/frames/dsh/frame.json",
+      "entries": "frames",
+      "count": 4,
+      "package": "dsh-design-studio",
+      "license": "MIT",
+      "availability": "catalog-bundled-source-package-mapped"
+    }
+  },
+  "resourceRootKeys": [
+    "dsh-design-icons",
+    "dsh-design-fonts",
+    "dsh-design-photos",
+    "dsh-design-materials-object",
+    "dsh-design-materials-texture",
+    "dsh-design-materials-art",
+    "dsh-design-studio",
+    "aicode-design-studio-assets"
+  ]
+}

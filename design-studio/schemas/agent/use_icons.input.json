@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "properties": {
+    "ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$"
+      },
+      "description": "要应用的图标标识，1–24 个。 / Icon identifiers to apply, from 1 to 24.",
+      "minItems": 1,
+      "maxItems": 24
+    },
+    "dir": {
+      "type": "string",
+      "description": "保留的兼容字段：当前 runtime 只返回随包内嵌 SVG，不支持写入工作区目录；传入 dir 会被拒绝。 / Compatibility field: this runtime only returns bundled inline SVG and does not write to workspace directories; supplying dir is rejected.",
+      "maxLength": 4096
+    }
+  },
+  "required": [
+    "ids"
+  ],
+  "additionalProperties": false
+}

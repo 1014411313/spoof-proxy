@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>device-ui preview check</title>
+<body style="margin:0;background:#0d111a;color:#edf3ff;font:14px system-ui">
+<div id="root"></div>
+<script type="module">
+import { mount, DEFAULT_DEVICES } from './index.mjs'
+const calls = []
+const dispose = mount(document.querySelector('#root'), {
+  devices: DEFAULT_DEVICES,
+  callbacks: {
+    onCheckDevice: (device, context) => calls.push({ kind: 'check', device, context }),
+    onAdaptDevice: (device, context) => calls.push({ kind: 'adapt', device, context }),
+    onSelectElement: (node, context) => calls.push({ kind: 'select', node, context }),
+  },
+  renderPreview(device, { container, onSelectElement }) {
+    const frame = document.createElement('iframe')
+    frame.title = `${device.name} preview`
+    frame.srcdoc = `<html><body style="margin:0;padding:20px;font:16px system-ui"><button onclick="parent.postMessage({type:'select',device:'${device.id}'},'*')">选择元素</button><p>${device.width} × ${device.height}</p></body></html>`
+    container.append(frame)
+    window.addEventListener('message', (event) => {
+      if (event.data?.type === 'select' && event.data.device === device.id) onSelectElement({ tagName: 'BUTTON', id: `selected-${device.id}` })
+    })
+  },
+})
+window.deviceUiCalls = calls
+window.disposeDeviceUi = dispose
+setTimeout(async () => {
+  const firstCard = document.querySelector('.device-ui__card')
+  firstCard?.querySelector('iframe')?.contentWindow?.document?.querySelector('button')?.click()
+  firstCard?.querySelector('[data-action-kind="adapt"]')?.click()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const measure = (node) => {
+    if (!node) return null
+    const rect = node.getBoundingClientRect()
+    return { left: Math.round(rect.left * 100) / 100, right: Math.round(rect.right * 100) / 100, width: Math.round(rect.width * 100) / 100 }
+  }
+  const output = {
+    viewport: innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+    cards: [...document.querySelectorAll('.device-ui__card')].map((card) => ({
+      id: card.dataset.deviceId,
+      card: measure(card),
+      parent: measure(card.parentElement),
+      collapsed: card.dataset.mobileCollapsed,
+    })),
+    controlsHidden: document.querySelector('.device-ui__controls-body').hidden,
+    elementContext: firstCard?.querySelector('.device-ui__element-context')?.textContent,
+    callbacks: calls.map((call) => ({ kind: call.kind, device: call.device?.id || call.context?.device?.id, size: call.context?.viewport?.size })),
+  }
+  const report = document.createElement('pre')
+  report.id = 'device-ui-layout-report'
+  report.style.cssText = 'max-width:100%;overflow-wrap:anywhere;white-space:pre-wrap'
+  report.textContent = JSON.stringify(output)
+  document.body.appendChild(report)
+}, 500)
+</script>
+</body>
+</html>

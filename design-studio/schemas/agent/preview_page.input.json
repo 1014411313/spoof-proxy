@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "properties": {
+    "target": {
+      "type": "string",
+      "description": "当前工作区内本机 HTML 文件或含 index.html/index.htm 的目录的绝对路径。仅静态预览，不运行页面脚本，不接受网址或端口。 / Absolute local path in the current workspace to an HTML file or a directory containing index.html or index.htm. Static preview only; no page scripts, URLs or ports.",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "kind": {
+      "type": "string",
+      "description": "设计载体提示，仅校验，不覆盖工作台已有类型。 / Design type hint only. Validated but does not override the workbench type.",
+      "default": "web",
+      "enum": [
+        "web",
+        "app",
+        "miniprogram",
+        "tablet",
+        "desktop",
+        "embedded",
+        "poster",
+        "slides",
+        "email",
+        "resume",
+        "document",
+        "bigscreen",
+        "diagram",
+        "plugin",
+        "framed"
+      ]
+    },
+    "size": {
+      "type": "string",
+      "description": "画幅提示，格式为宽x高（每边 64–8000 像素）。仅校验，不调整画幅。 / Canvas size hint in WxH format (64–8000 px per side). Validated but does not resize the canvas."
+    },
+    "devices": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "设备视口提示列表，格式为宽x高（每边 64–8000 像素）。仅校验，不切换设备。 / Device viewport hints in WxH format (64–8000 px per side). Validated but do not switch devices.",
+      "maxItems": 20
+    },
+    "screens": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 4096
+      },
+      "description": "本地屏名或相对路径提示，仅校验格式。只打开 target，不加载其他屏幕或开发服务器路由。 / Local screen names or relative paths, validated as hints only. Only target opens; no additional screens or development server routes are loaded.",
+      "maxItems": 60
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false
+}

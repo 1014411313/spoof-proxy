@@ -1,0 +1,146 @@
+{
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "tool": {
+      "type": "string",
+      "const": "handoff_design"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "invalid-input",
+        "forbidden",
+        "unavailable",
+        "failed"
+      ]
+    },
+    "service": {
+      "type": "string"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "操作说明或结果。 / Operation status or result."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "ok",
+    "tool",
+    "status"
+  ],
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "tool": {
+          "type": "string",
+          "const": "handoff_design"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "service": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "操作说明或结果。 / Operation status or result."
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "tool",
+        "status",
+        "service"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "tool": {
+          "type": "string",
+          "const": "handoff_design"
+        },
+        "status": {
+          "enum": [
+            "invalid-input",
+            "forbidden",
+            "unavailable",
+            "failed"
+          ]
+        },
+        "service": {
+          "type": "string"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "tool",
+        "status",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "additionalProperties": false
+}

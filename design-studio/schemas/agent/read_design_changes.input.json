@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "properties": {
+    "targetKey": {
+      "type": "string",
+      "description": "本次工作台会话中 preview_page 返回的页面标识 result.targetKey，不是文件路径。仅查询该页已记录的成功保存摘要。 / Use result.targetKey from preview_page in the current workbench session, not a file path. Only recorded summaries of successful saves for that page are queried.",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "from": {
+      "type": "integer",
+      "description": "起始序号（含），指定时也返回已读记录；省略时只返回未读记录。返回的记录会标为已读。 / Inclusive starting sequence number. Includes previously read entries if specified; otherwise returns only unread entries. Returned entries are marked as read.",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "limit": {
+      "type": "integer",
+      "description": "每次最多返回的记录数，范围 1–10，默认 10。 / Maximum entries per call, from 1 to 10. Defaults to 10.",
+      "minimum": 1,
+      "maximum": 10
+    }
+  },
+  "required": [
+    "targetKey"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,3 @@
+[submodule "design-studio/vendor/dsh-design-studio"]
+	path = design-studio/vendor/dsh-design-studio
+	url = https://github.com/OrderG-X/dsh-design-studio.git

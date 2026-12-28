@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "按名称、用途或动作搜索组件。 / Search components by name, purpose, or interaction.",
+      "maxLength": 1000
+    },
+    "category": {
+      "type": "string",
+      "description": "组件分类。 / Component category.",
+      "enum": [
+        "mobile",
+        "shop",
+        "web",
+        "chart",
+        "embedded",
+        "ai",
+        "bg",
+        "button",
+        "input",
+        "slider",
+        "nav",
+        "card",
+        "gesture",
+        "loading",
+        "text"
+      ]
+    },
+    "needs": {
+      "type": "string",
+      "description": "筛选纯 CSS 或需要 JavaScript 的实现。 / Filter CSS-only or JavaScript-required implementations.",
+      "enum": [
+        "css",
+        "js"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "description": "已有结果中的组件标识；提供时返回精简源码。 / Component identifier from search results; when supplied, return a compact source snippet.",
+      "maxLength": 200
+    },
+    "count": {
+      "type": "integer",
+      "description": "搜索结果数量，范围 1–20。 / Number of search results, from 1 to 20.",
+      "minimum": 1,
+      "maximum": 20
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

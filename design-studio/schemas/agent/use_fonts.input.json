@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "properties": {
+    "font": {
+      "type": "string",
+      "description": "必须与随包 fonts-index.json 中的 font ID、family、中文名或英文名精确匹配；仅用于离线只读 CSS 建议，不加载字体文件。 / Must exactly match a font ID, family, Chinese name, or English name in the bundled fonts-index.json; offline read-only CSS guidance only, no font file loading.",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "var": {
+      "type": "string",
+      "description": "可选且必须安全的 CSS 自定义属性名，例如 --font-display；不会写入文件。 / Optional safe CSS custom property name, for example --font-display; no file is written.",
+      "maxLength": 64,
+      "pattern": "^--[A-Za-z_][A-Za-z0-9_-]{0,60}$"
+    },
+    "file": {
+      "type": "string",
+      "description": "file 目前不可用：离线只读模式会明确返回 unavailable，不读取或写入此路径。 / file is currently unavailable: offline read-only mode returns unavailable and never reads or writes this path.",
+      "maxLength": 4096
+    },
+    "dir": {
+      "type": "string",
+      "description": "dir 目前不可用：离线只读模式会明确返回 unavailable，不读取或写入工作区。 / dir is currently unavailable: offline read-only mode returns unavailable and never reads or writes the workspace.",
+      "maxLength": 4096
+    }
+  },
+  "required": [
+    "font"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "properties": {
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "description": "当前工作区内 1–5 个本机绝对路径，指向 HTML 文件或含 index.html/index.htm 的目录。只读提取静态 CSS 变量和颜色声明，不访问网站或读取运行时计算样式。 / 1–5 absolute local paths in the current workspace to HTML files or directories containing index.html or index.htm. Reads static CSS variables and color declarations only, not websites or runtime computed styles.",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "name": {
+      "type": "string",
+      "description": "仅用作报告标题，省略时显示「设计系统」，不自动推断品牌。 / Report title only. Defaults to “设计系统” without inferring a brand.",
+      "maxLength": 200
+    },
+    "default": {
+      "type": "boolean",
+      "description": "兼容字段，值不生效。提取过程不写文件，也不修改默认设计规范。 / Ignored compatibility flag. Extraction never writes files or changes the default design guidelines."
+    }
+  },
+  "required": [
+    "sources"
+  ],
+  "additionalProperties": false
+}

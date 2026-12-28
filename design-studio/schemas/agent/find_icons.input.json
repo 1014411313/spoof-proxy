@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "中英文图标关键词。 / Chinese or English icon search terms.",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "set": {
+      "type": "string",
+      "description": "图标集。 / Icon set.",
+      "enum": [
+        "tabler",
+        "phosphor"
+      ]
+    },
+    "weight": {
+      "type": "string",
+      "description": "图标线条或填充风格。 / Icon stroke or fill style.",
+      "enum": [
+        "outline",
+        "filled",
+        "regular",
+        "bold",
+        "fill"
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "description": "最多返回数量，范围 1–30，默认 12。 / Maximum results, from 1 to 30; defaults to 12.",
+      "minimum": 1,
+      "maximum": 30,
+      "default": 12
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "additionalProperties": false
+}

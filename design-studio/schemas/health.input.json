@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "includeHostInfo": {
+      "type": "boolean",
+      "description": "Whether to ask the host for basic application information."
+    }
+  },
+  "additionalProperties": false
+}

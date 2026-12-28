@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>安全预览 · Design Studio</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #121416;
+      --surface: #181a1d;
+      --surface-raised: #202326;
+      --surface-soft: #233953;
+      --line: #39424a;
+      --line-strong: #7c899a;
+      --text: #eff2f5;
+      --text-muted: #bbc4d0;
+      --text-subtle: #a0acba;
+      --accent: #8cb8ff;
+      --success: #72d6a0;
+      --success-soft: #18382d;
+      --danger: #ff939d;
+      --danger-soft: #43252c;
+      --focus: #8cb8ff;
+      --font: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --bg: #f4f6f8;
+        --surface: #ffffff;
+        --surface-raised: #f4f6f8;
+        --surface-soft: #e6efff;
+        --line: #d6dde5;
+        --line-strong: #717d8b;
+        --text: #17202a;
+        --text-muted: #465566;
+        --text-subtle: #536273;
+        --accent: #2458b8;
+        --success: #12663f;
+        --success-soft: #dcf4e9;
+        --danger: #ae3047;
+        --danger-soft: #ffeaed;
+        --focus: #2458b8;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; }
+    body {
+      padding: 0;
+      background: transparent;
+      color: var(--text);
+      font: 13px/1.45 var(--font);
+      font-variant-numeric: tabular-nums;
+      -webkit-text-size-adjust: 100%;
+    }
+    button { color: inherit; font: inherit; }
+    button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    [hidden] { display: none !important; }
+    .window {
+      display: flex;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      flex-direction: column;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--bg);
+    }
+    .topbar {
+      display: flex;
+      min-width: 0;
+      min-height: 60px;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px 6px 0;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+    }
+    #drag-region {
+      display: flex;
+      min-width: 0;
+      min-height: 46px;
+      flex: 1 1 auto;
+      align-items: center;
+      gap: 9px;
+      padding: 0 0 0 13px;
+      cursor: move;
+      touch-action: none;
+      user-select: none;
+    }
+    #drag-region svg { flex: 0 0 auto; color: var(--text-subtle); }
+    .heading { min-width: 0; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 15px; font-weight: 700; line-height: 1.3; }
+    .subtitle { color: var(--text-muted); font-size: 11px; }
+    #close {
+      display: inline-grid;
+      width: 44px;
+      min-width: 44px;
+      height: 44px;
+      flex: 0 0 44px;
+      place-items: center;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface-raised);
+      cursor: pointer;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    #close:hover:enabled { border-color: var(--line-strong); }
+    #close:disabled { cursor: default; opacity: .55; }
+    main {
+      display: flex;
+      min-height: 0;
+      flex: 1 1 auto;
+      flex-direction: column;
+      gap: 10px;
+      padding: 11px;
+    }
+    .preview-label {
+      display: flex;
+      min-height: 30px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .preview-label h2 { font-size: 13px; font-weight: 700; }
+    .static-chip {
+      display: inline-flex;
+      min-height: 28px;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--text-muted);
+      background: var(--surface);
+      font-size: 11px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .static-chip svg { flex: 0 0 auto; color: var(--accent); }
+    .preview-stage {
+      position: relative;
+      display: grid;
+      min-width: 0;
+      min-height: 150px;
+      flex: 1 1 auto;
+      place-items: center;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background-color: var(--surface-raised);
+      background-image: linear-gradient(45deg, color-mix(in srgb, var(--line) 32%, transparent) 25%, transparent 25%), linear-gradient(-45deg, color-mix(in srgb, var(--line) 32%, transparent) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--line) 32%, transparent) 75%), linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--line) 32%, transparent) 75%);
+      background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+      background-size: 12px 12px;
+    }
+    #preview {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+      object-fit: contain;
+      object-position: center;
+    }
+    .empty-state {
+      position: absolute;
+      display: grid;
+      max-width: 190px;
+      justify-items: center;
+      gap: 7px;
+      padding: 12px;
+      color: var(--text-muted);
+      text-align: center;
+      pointer-events: none;
+    }
+    .empty-state svg { color: var(--text-subtle); }
+    .empty-state strong { color: var(--text); font-size: 12px; }
+    .empty-state span { font-size: 11px; }
+    .details {
+      display: grid;
+      gap: 7px;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface);
+    }
+    .detail-row {
+      display: flex;
+      min-width: 0;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .detail-label { flex: 0 0 auto; color: var(--text-subtle); font-size: 11px; }
+    .detail-value { min-width: 0; overflow-wrap: anywhere; color: var(--text-muted); text-align: right; }
+    #dimensions { color: var(--text); font-weight: 650; }
+    #status { overflow-wrap: anywhere; text-align: right; }
+    #status[data-tone="success"] { color: var(--success); }
+    #status[data-tone="error"] { color: var(--danger); }
+    .safety-note {
+      color: var(--text-subtle);
+      font-size: 10px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 285px) {
+      .topbar { gap: 5px; }
+      #drag-region { gap: 6px; padding-left: 9px; }
+      main { padding: 9px; }
+      .details { padding: 8px; }
+    }
+    @media (max-height: 400px) {
+      main { gap: 7px; padding-block: 7px; }
+      .topbar { min-height: 54px; }
+      .preview-stage { min-height: 112px; }
+      .empty-state { gap: 5px; padding: 8px; }
+      .details { gap: 4px; padding-block: 7px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="window">
+    <header class="topbar">
+      <div id="drag-region" aria-label="拖动此标题区域移动悬浮窗">
+        <svg aria-hidden="true" width="12" height="20" viewBox="0 0 12 20" fill="currentColor">
+          <circle cx="2" cy="3" r="1.5"/><circle cx="10" cy="3" r="1.5"/>
+          <circle cx="2" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/>
+          <circle cx="2" cy="17" r="1.5"/><circle cx="10" cy="17" r="1.5"/>
+        </svg>
+        <div class="heading">
+          <h1>安全预览</h1>
+          <p class="subtitle">Design Studio · 接收静态图</p>
+        </div>
+      </div>
+      <button id="close" type="button" aria-label="关闭安全预览" title="关闭" disabled>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <main>
+      <section class="preview-label" aria-label="预览类型">
+        <h2>预览画面</h2>
+        <span class="static-chip">
+          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="14" height="14" rx="3"/><path d="m7 12 2-2 2 2 2-4"/></svg>
+          静态预览
+        </span>
+      </section>
+      <section class="preview-stage" id="preview-stage" aria-label="仅显示已校验的 PNG 静态图片">
+        <img id="preview" alt="静态预览图片" hidden>
+        <div class="empty-state" id="empty-state">
+          <svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>
+          <strong>等待安全预览图</strong>
+          <span>只适配显示 PNG，不运行页面内容</span>
+        </div>
+      </section>
+      <section class="details" aria-label="预览信息">
+        <div class="detail-row">
+          <span class="detail-label">图片尺寸</span>
+          <span class="detail-value" id="dimensions">尚未接收</span>
+        </div>
+        <div class="detail-row">
+          <span class="detail-label">接收状态</span>
+          <span class="detail-value" id="status" role="status" aria-live="polite">等待工作台发送静态图</span>
+        </div>
+        <p class="safety-note">264 × 456 dp · 不读工作区 · 无网络 · 不保存</p>
+      </section>
+    </main>
+  </div>
+  <script src="/__aicode/aicode.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      const PNG_PREFIX = 'data:image/png;base64,';
+      const MAX_URL_LENGTH = 524288;
+      const MAX_PIXELS = 4194304;
+      const overlay = window.aicode && window.aicode.overlay;
+      const preview = document.getElementById('preview');
+      const emptyState = document.getElementById('empty-state');
+      const dimensions = document.getElementById('dimensions');
+      const status = document.getElementById('status');
+      const closeButton = document.getElementById('close');
+      const dragRegion = document.getElementById('drag-region');
+      let revision = 0;
+      let closed = false;
+      let hasPreview = false;
+      let decodingImage = null;
+
+      function cancelDecode() {
+        if (!decodingImage) return;
+        const previous = decodingImage;
+        decodingImage = null;
+        previous.removeAttribute('src');
+      }
+
+      function setStatus(text, tone) {
+        status.textContent = text;
+        if (tone) status.dataset.tone = tone;
+        else delete status.dataset.tone;
+      }
+
+      function validRequestId(value) {
+        return typeof value === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(value);
+      }
+
+      function validBase64(value) {
+        return /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
+      }
+
+      function matchesPngHeader(encoded, width, height) {
+        if (encoded.length < 32) return false;
+        try {
+          const header = atob(encoded.slice(0, 32));
+          const bytes = new Uint8Array(header.length);
+          for (let index = 0; index < header.length; index += 1) bytes[index] = header.charCodeAt(index);
+          const view = new DataView(bytes.buffer);
+          return view.getUint32(8) === 13
+            && header.slice(12, 16) === 'IHDR'
+            && view.getUint32(16) === width
+            && view.getUint32(20) === height;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function validFrame(message) {
+        if (!Number.isSafeInteger(message.width) || message.width < 1 || message.width > 4096) return false;
+        if (!Number.isSafeInteger(message.height) || message.height < 1 || message.height > 4096) return false;
+        if (message.width * message.height > MAX_PIXELS) return false;
+        if (typeof message.png !== 'string' || message.png.length > MAX_URL_LENGTH || !message.png.startsWith(PNG_PREFIX)) return false;
+        const encoded = message.png.slice(PNG_PREFIX.length);
+        return encoded.startsWith('iVBORw0KGgo')
+          && validBase64(encoded)
+          && matchesPngHeader(encoded, message.width, message.height);
+      }
+
+      async function reply(type, requestId, ticket) {
+        if (!overlay || typeof overlay.postMessage !== 'function') {
+          if (!closed && (ticket === undefined || ticket === revision)) setStatus('浮窗回传接口不可用', 'error');
+          return false;
+        }
+        try {
+          await overlay.postMessage({ type, requestId });
+          return true;
+        } catch (_) {
+          if (!closed && (ticket === undefined || ticket === revision)) setStatus('回传失败，请重试', 'error');
+          return false;
+        }
+      }
+
+      function clearPreview() {
+        revision += 1;
+        cancelDecode();
+        preview.removeAttribute('src');
+        preview.hidden = true;
+        emptyState.hidden = false;
+        dimensions.textContent = '尚未接收';
+        hasPreview = false;
+        setStatus('等待工作台发送静态图');
+      }
+
+      async function receiveFrame(message) {
+        if (!validRequestId(message.requestId)) return;
+        const ticket = ++revision;
+        cancelDecode();
+        if (!validFrame(message)) {
+          setStatus(hasPreview ? '新帧无效，仍显示上一张图' : '静态图校验失败，请重新发送', 'error');
+          await reply('studio.failed', message.requestId, ticket);
+          return;
+        }
+
+        setStatus('正在校验并解码 PNG');
+        const candidate = new Image();
+        decodingImage = candidate;
+        candidate.decoding = 'async';
+        candidate.src = message.png;
+        try {
+          await candidate.decode();
+          if (ticket !== revision || closed) return;
+          if (decodingImage === candidate) decodingImage = null;
+          if (candidate.naturalWidth !== message.width || candidate.naturalHeight !== message.height) {
+            throw new Error('尺寸不匹配');
+          }
+          preview.src = message.png;
+          preview.alt = '静态预览图片，' + message.width + ' × ' + message.height + ' 像素';
+          preview.hidden = false;
+          emptyState.hidden = true;
+          dimensions.textContent = message.width + ' × ' + message.height + ' px';
+          hasPreview = true;
+          setStatus('静态预览已显示，PNG 尺寸校验通过', 'success');
+          const sent = await reply('studio.shown', message.requestId, ticket);
+          if (!sent && ticket === revision && !closed) setStatus('静态图已显示，但回传失败', 'error');
+        } catch (_) {
+          if (decodingImage === candidate) decodingImage = null;
+          if (ticket !== revision || closed) return;
+          setStatus(hasPreview ? '新帧解码失败，仍显示上一张图' : 'PNG 解码或尺寸校验失败，请重试', 'error');
+          await reply('studio.failed', message.requestId, ticket);
+        }
+      }
+
+      function receive(message) {
+        if (closed || !message || typeof message !== 'object' || Array.isArray(message)) return;
+        if (message.type === 'studio.ping') {
+          if (validRequestId(message.requestId)) void reply('studio.ready', message.requestId);
+        } else if (message.type === 'studio.clear' && validRequestId(message.requestId)) {
+          clearPreview();
+        } else if (message.type === 'studio.frame') {
+          void receiveFrame(message);
+        }
+      }
+
+      async function setDragRegion() {
+        if (!overlay || typeof overlay.setDragRegion !== 'function') {
+          dragRegion.setAttribute('aria-description', '当前环境无法启用拖动接口');
+          return;
+        }
+        const rect = dragRegion.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        try {
+          await overlay.setDragRegion({ left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+        } catch (_) {
+          dragRegion.setAttribute('aria-description', '设置标题拖动区域失败');
+        }
+      }
+
+      closeButton.disabled = !overlay || typeof overlay.close !== 'function';
+      closeButton.addEventListener('click', async function () {
+        if (closed || !overlay || typeof overlay.close !== 'function') return;
+        closed = true;
+        revision += 1;
+        cancelDecode();
+        closeButton.disabled = true;
+        try {
+          await overlay.close();
+        } catch (_) {
+          closed = false;
+          closeButton.disabled = false;
+          setStatus('关闭失败，请从工作台关闭浮窗', 'error');
+        }
+      });
+
+      if (!overlay || typeof overlay.onMessage !== 'function') {
+        setStatus('宿主消息接口不可用，无法接收静态图', 'error');
+      } else {
+        try {
+          overlay.onMessage(receive);
+          if (typeof overlay.postMessage !== 'function') setStatus('宿主回传接口不可用', 'error');
+        } catch (_) {
+          setStatus('监听宿主消息失败，无法接收静态图', 'error');
+        }
+      }
+      if (!overlay || typeof overlay.setDragRegion !== 'function') {
+        dragRegion.setAttribute('aria-description', '当前环境无法启用拖动接口');
+      } else {
+        void setDragRegion();
+        window.addEventListener('resize', setDragRegion);
+      }
+    }());
+  </script>
+</body>
+</html>

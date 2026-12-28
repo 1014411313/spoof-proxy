@@ -1,0 +1,45 @@
+{
+  "type": "object",
+  "properties": {
+    "screens": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 4096
+      },
+      "description": "最多指定 4 个已载入屏幕的唯一名称、ID 或相对路径，可附 ?state=状态名 选择已声明的静态状态。默认当前屏或首个可用屏。最多返回前 3 屏的 PNG。 / Specify up to 4 loaded screens by unique name, ID or relative path. Append ?state=name for a declared static state. Defaults to the current or first available screen. PNGs are limited to the first 3 screens.",
+      "maxItems": 4
+    },
+    "size": {
+      "type": "string",
+      "description": "静态视口尺寸，如 375x667 或仅宽度 375。未指定的尺寸沿用各屏原值。每边 64–4096 像素，总计最多 4194304 像素。 / Static viewport size, e.g. 375x667 or width 375. Missing dimensions use each screen’s size. Each side must be 64–4096 px, with at most 4,194,304 pixels total.",
+      "pattern": "^\\d{2,5}(?:x\\d{2,5})?$",
+      "maxLength": 11
+    },
+    "at": {
+      "type": "string",
+      "description": "省略或填 top。仅渲染页面顶部的静态视口，不支持 bottom 或 full。 / Omit or use top. Only the static viewport at the top of the page is rendered; bottom and full are unsupported.",
+      "enum": [
+        "top",
+        "bottom",
+        "full"
+      ]
+    },
+    "selector": {
+      "type": "string",
+      "description": "请省略。静态预览不支持按 CSS 选择器裁切元素，提供此字段会被拒绝。 / Omit this field. Static preview cannot crop by CSS selector and rejects this field.",
+      "maxLength": 1024
+    },
+    "dark": {
+      "type": "boolean",
+      "description": "省略或填 false。静态预览不支持模拟深色模式，true 会被拒绝。 / Omit or set to false. Static preview cannot emulate dark mode and rejects true."
+    },
+    "click": {
+      "type": "string",
+      "description": "请省略。静态预览不执行点击，提供此字段会被拒绝。 / Omit this field. Static preview cannot perform clicks and rejects this field.",
+      "maxLength": 1024
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

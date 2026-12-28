@@ -1,0 +1,2643 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Design Studio · 预览</title>
+  <link rel="stylesheet" href="/__aicode/theme.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #121416;
+      --bg-raised: #181a1d;
+      --surface: #202326;
+      --surface-strong: #2a2d31;
+      --surface-muted: #181a1d;
+      --line: #39424a;
+      --line-strong: #7c899a;
+      --text: #eff2f5;
+      --text-muted: #bbc4d0;
+      --text-subtle: #a0acba;
+      --accent: #8cb8ff;
+      --accent-strong: #70a5f5;
+      --on-accent: #101820;
+      --accent-soft: #233953;
+      --success: #72d6a0;
+      --success-soft: #18382d;
+      --warning: #f6c66f;
+      --warning-soft: #40331f;
+      --danger: #ff939d;
+      --danger-soft: #43252c;
+      --focus: var(--accent);
+      --shadow: 0 24px 70px rgba(0, 0, 0, .28);
+      --ds-title: 16px;
+      --ds-body: 13px;
+      --ds-caption: 12px;
+      --ds-gap: 8px;
+      --ds-pad: 12px;
+      --ds-control: 44px;
+      --ds-corner: 10px;
+      --radius-xl: 14px;
+      --radius-lg: 12px;
+      --radius-md: var(--ds-corner);
+      --radius-sm: 8px;
+      --font: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f4f6f8;
+      --bg-raised: #ffffff;
+      --surface: #ffffff;
+      --surface-strong: #e9eef3;
+      --surface-muted: #f4f6f8;
+      --line: #d6dde5;
+      --line-strong: #717d8b;
+      --text: #17202a;
+      --text-muted: #465566;
+      --text-subtle: #536273;
+      --accent: #2458b8;
+      --accent-strong: #19499f;
+      --on-accent: #ffffff;
+      --accent-soft: #e6efff;
+      --success: #12663f;
+      --success-soft: #dcf4e9;
+      --warning: #845000;
+      --warning-soft: #fff1d5;
+      --danger: #ae3047;
+      --danger-soft: #ffeaed;
+      --shadow: 0 22px 60px rgba(47, 70, 105, .12);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: var(--ds-body)/1.5 var(--font);
+      letter-spacing: .002em;
+    }
+    button, input { font: inherit; }
+    button { color: inherit; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+    button:disabled { cursor: wait; opacity: .65; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .app-shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      min-height: 100dvh;
+      background: var(--bg);
+    }
+    .topbar {
+      min-height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--ds-gap);
+      padding: max(4px, env(safe-area-inset-top)) var(--ds-pad) 4px;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--bg-raised) 88%, transparent);
+    }
+    .brand-block, .top-actions, .brand-mark, .status-chip, .field-row, .source-line, .stage-toolbar, .stage-toolbar-group, .mode-picker, .preview-meta, .preview-meta-item, .error-actions {
+      display: flex;
+      align-items: center;
+    }
+    .brand-block { min-width: 0; gap: 12px; }
+    .brand-mark {
+      width: 38px;
+      height: 38px;
+      flex: 0 0 auto;
+      justify-content: center;
+      border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+      border-radius: 12px;
+      background: linear-gradient(145deg, var(--accent-soft), color-mix(in srgb, var(--surface) 82%, var(--accent-soft)));
+      color: var(--accent);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
+    }
+    .brand-mark svg { width: 20px; height: 20px; }
+    .eyebrow {
+      margin: 0 0 2px;
+      color: var(--text-subtle);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: var(--ds-title); line-height: 1.25; font-weight: 700; }
+    .top-actions { gap: 6px; }
+    .status-chip {
+      min-height: 30px;
+      gap: 7px;
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--text-muted);
+      background: var(--surface-muted);
+      white-space: nowrap;
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-subtle);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-subtle) 14%, transparent);
+    }
+    .status-chip[data-status="ready"] .status-dot { background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+    .status-chip[data-status="loading"] .status-dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .status-chip[data-status="error"] .status-dot { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+    .icon-button, .button {
+      min-height: var(--ds-control);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      cursor: pointer;
+      transition: transform 180ms ease;
+    }
+    .icon-button {
+      width: var(--ds-control);
+      display: inline-grid;
+      place-items: center;
+      padding: 0;
+    }
+    .icon-button svg { width: 17px; height: 17px; }
+    .button { padding: 7px 12px; font-weight: 650; }
+    .button:hover, .icon-button:hover { border-color: var(--line-strong); background: var(--surface-strong); }
+    .button:active, .icon-button:active { transform: translateY(1px); }
+    .button-primary { border-color: var(--accent); color: var(--on-accent); background: var(--accent); }
+    .button-primary:hover:not(:disabled), .button-primary:active:not(:disabled) { background: var(--accent-strong); }
+    .button-quiet { color: var(--text-muted); background: transparent; }
+
+    .workspace-bar { padding: var(--ds-pad); border-bottom: 1px solid var(--line); }
+    .controls-panel summary {
+      padding: var(--ds-pad);
+      cursor: pointer;
+      font-weight: 650;
+      color: var(--accent);
+      min-height: var(--ds-control);
+    }
+    .controls-panel[open] summary { border-bottom: 1px solid var(--line); }
+    .controls-panel summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
+    .field { min-width: 0; }
+    .field-label, .section-label {
+      display: block;
+      margin-bottom: 7px;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .field-row { min-width: 0; gap: 9px; }
+    .path-input {
+      width: 100%;
+      min-width: 0;
+      height: var(--ds-control);
+      padding: 8px 10px;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      background: var(--surface-muted);
+    }
+    .path-input::placeholder { color: var(--text-subtle); }
+    .workspace-hint {
+      margin-top: 6px;
+      color: var(--text-subtle);
+      font-size: 11px;
+      overflow-wrap: anywhere;
+    }
+    .field-row button { flex: 0 0 auto; }
+
+    .content {
+      width: min(1480px, 100%);
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(230px, .3fr);
+      gap: var(--ds-gap);
+      min-width: 0;
+      margin: 0 auto;
+      padding: var(--ds-gap) var(--ds-pad) max(8px, env(safe-area-inset-bottom));
+    }
+    .panel {
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      background: var(--bg-raised);
+    }
+    .controls-panel { align-self: start; }
+    .panel-section { padding: var(--ds-pad); border-bottom: 1px solid var(--line); }
+    .panel-section:last-child { border-bottom: 0; }
+    .section-heading { margin-bottom: var(--ds-gap); }
+    .section-heading h2 { font-size: 13px; font-weight: 750; overflow-wrap: anywhere; }
+    .section-heading p { margin-top: 3px; color: var(--text-subtle); font-size: 11px; }
+    .mode-picker { gap: 2px; padding: 0; border-radius: var(--radius-sm); background: var(--surface-muted); }
+    #page-picker, #state-picker, #link-picker {
+      min-width: 0;
+      max-width: 100%;
+      flex: 1 0 120px;
+      font: inherit;
+      color: var(--text);
+      background: var(--surface);
+      min-height: var(--ds-control);
+      padding: 0 8px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      text-overflow: ellipsis;
+    }
+    .mode-button {
+      min-width: var(--ds-control);
+      min-height: var(--ds-control);
+      flex: 1;
+      padding: 8px 7px;
+      border: 0;
+      border-radius: 7px;
+      color: var(--text-muted);
+      background: transparent;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 650;
+      transition: transform 180ms ease;
+    }
+    .mode-button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+    .mode-button:hover { color: var(--text); }
+    .mode-button:active { transform: translateY(1px); }
+    .info-list { display: grid; gap: 12px; }
+    .info-item { min-width: 0; }
+    .info-key { color: var(--text-subtle); font-size: 11px; }
+    .info-value { margin-top: 2px; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+    .info-value.strong { color: var(--text); font-weight: 650; }
+    .bridge-note {
+      display: flex;
+      gap: 9px;
+      padding: 10px;
+      border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+      border-radius: var(--radius-md);
+      color: var(--text-muted);
+      background: var(--accent-soft);
+      font-size: 11px;
+    }
+    .bridge-note svg { flex: 0 0 auto; width: 15px; height: 15px; color: var(--accent); }
+
+    .preview-panel { min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .stage-toolbar {
+      min-width: 0;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 4px 6px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg-raised);
+    }
+    .stage-toolbar .button { margin-left: auto; padding: 6px 8px; }
+    .stage-toolbar .button[hidden] { display: none; }
+    .stage-toolbar .button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+    #stage-status { padding: 6px 10px; color: var(--text-muted); font-size: var(--ds-caption); overflow-wrap: anywhere; }
+    .source-line { min-width: 0; gap: 7px; color: var(--text-muted); font-size: 11px; }
+    .source-line svg { flex: 0 0 auto; width: 14px; height: 14px; color: var(--text-subtle); }
+    .source-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preview-canvas {
+      min-width: 0;
+      min-height: 470px;
+      flex: 1;
+      display: grid;
+      place-items: center;
+      padding: var(--ds-gap);
+      background:
+        linear-gradient(45deg, color-mix(in srgb, var(--line) 17%, transparent) 25%, transparent 25%, transparent 75%, color-mix(in srgb, var(--line) 17%, transparent) 75%),
+        linear-gradient(45deg, color-mix(in srgb, var(--line) 17%, transparent) 25%, transparent 25%, transparent 75%, color-mix(in srgb, var(--line) 17%, transparent) 75%),
+        var(--surface-muted);
+      background-position: 0 0, 8px 8px;
+      background-size: 16px 16px;
+    }
+    .frame-wrap {
+      width: min(100%, 830px);
+      min-width: 0;
+      position: relative;
+      padding: 9px;
+      border: 1px solid var(--line-strong);
+      border-radius: 20px;
+      background: #0b0e14;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, .25);
+    }
+    .frame-wrap[data-mode="phone"] {
+      width: min(100%, 393px);
+      padding: 10px;
+      border-radius: 30px;
+    }
+    .frame-speaker {
+      display: none;
+      width: 72px;
+      height: 5px;
+      margin: 2px auto 8px;
+      border-radius: 999px;
+      background: #2d3544;
+    }
+    .frame-wrap[data-mode="phone"] .frame-speaker { display: block; }
+    .iframe-shell {
+      position: relative;
+      min-width: 0;
+      min-height: 300px;
+      height: clamp(360px, 62vh, 620px);
+      overflow: hidden;
+      border-radius: 13px;
+      background: #fff;
+    }
+    .frame-wrap[data-mode="phone"] .iframe-shell { height: min(620px, 72vh); border-radius: 21px; }
+    .iframe-shell > iframe { transition-property: none !important; }
+    #preview-frame {
+      width: 100%;
+      height: 100%;
+      display: block;
+      border: 0;
+      background: #fff;
+    }
+    .preview-snapshot { display: block; width: 100%; height: 100%; object-fit: contain; object-position: top center; }
+    .empty-state, .error-state {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 16px;
+      overflow: auto;
+      overflow-wrap: anywhere;
+      text-align: center;
+      background: var(--surface-muted);
+    }
+    .empty-state[hidden], .error-state[hidden], #preview-frame[hidden] { display: none; }
+    .empty-content { min-width: 0; max-width: 330px; }
+    .empty-icon {
+      width: 44px;
+      height: 44px;
+      display: grid;
+      place-items: center;
+      margin: 0 auto 14px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      color: var(--text-subtle);
+      background: var(--surface);
+    }
+    .empty-icon svg { width: 22px; height: 22px; }
+    .empty-state h3, .error-state h3 { font-size: 14px; }
+    .empty-state p, .error-state p { margin-top: 7px; color: var(--text-muted); font-size: 12px; }
+    .error-state { background: color-mix(in srgb, var(--danger-soft) 72%, var(--surface-muted)); }
+    .error-state h3 { color: var(--danger); }
+    .error-actions { justify-content: center; gap: 8px; margin-top: 16px; }
+    .preview-meta {
+      min-width: 0;
+      flex-wrap: wrap;
+      gap: 0;
+      padding: 10px 16px;
+      border-top: 1px solid var(--line);
+      color: var(--text-subtle);
+      background: var(--bg-raised);
+      font-size: 11px;
+    }
+    .preview-meta-item { min-width: 0; gap: 6px; padding: 0 12px; border-right: 1px solid var(--line); }
+    .preview-meta-item:first-child { padding-left: 0; }
+    .preview-meta-item:last-child { border-right: 0; }
+    .preview-meta-item strong { color: var(--text-muted); font-weight: 650; }
+    .preview-meta-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .error-banner {
+      display: none;
+      gap: 9px;
+      align-items: flex-start;
+      margin: 0 24px 18px;
+      padding: 11px 12px;
+      border: 1px solid color-mix(in srgb, var(--danger) 33%, var(--line));
+      border-radius: var(--radius-md);
+      color: var(--danger);
+      background: var(--danger-soft);
+      font-size: 12px;
+    }
+    .error-banner[data-visible="true"] { display: flex; }
+    .error-banner svg { flex: 0 0 auto; width: 16px; height: 16px; }
+    .error-banner-content { min-width: 0; }
+    .error-banner strong { display: block; }
+    .error-banner span { display: block; margin-top: 2px; color: color-mix(in srgb, var(--danger) 78%, var(--text)); overflow-wrap: anywhere; }
+    .workbench-view {
+      position: fixed;
+      z-index: 20;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg);
+    }
+    .workbench-view[hidden] { display: none; }
+    .workbench-view[data-keyboard="open"], .workbench-view[data-keyboard="open"] .ui-drawer-layer {
+      top: var(--visible-top);
+      bottom: auto;
+      height: var(--visible-height);
+    }
+    .workbench-view[data-keyboard="open"] .ui-shell { min-height: var(--visible-height); --ui-bottom-space: 12px; }
+    .workbench-view[data-keyboard="open"] .ui-bottom-nav { display: none; }
+    .workbench-view[data-keyboard="open"] .workbench-mount { scroll-padding-block: 64px 16px; }
+    .workbench-view[data-ready="true"] .workbench-head { display: none; }
+    .workbench-head {
+      min-height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg-raised);
+    }
+    .workbench-head-copy { min-width: 0; }
+    .workbench-head-copy strong { display: block; font-size: 14px; }
+    .workbench-head-copy span { display: block; color: var(--text-subtle); font-size: 11px; }
+    .workbench-close { flex: 0 0 auto; }
+    .workbench-mount {
+      min-width: 0;
+      min-height: 0;
+      flex: 1;
+      overflow: auto;
+      background: var(--bg);
+    }
+    .workbench-load-state {
+      min-height: 100%;
+      display: grid;
+      place-content: center;
+      gap: 8px;
+      padding: 24px;
+      color: var(--text-muted);
+      text-align: center;
+    }
+    .workbench-load-state[hidden] { display: none; }
+    .workbench-load-state strong { color: var(--text); }
+    .workbench-load-state[data-state="error"] strong { color: var(--danger); }
+    .workbench-load-state span { max-width: 440px; overflow-wrap: anywhere; font-size: 12px; }
+    .live-view {
+      position: fixed;
+      z-index: 40;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg);
+    }
+    .live-view[hidden] { display: none; }
+    .live-toolbar {
+      min-height: 56px;
+      display: flex;
+      align-items: center;
+      gap: var(--ds-gap);
+      padding: max(6px, env(safe-area-inset-top)) var(--ds-pad) 6px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg-raised);
+    }
+    .live-toolbar strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .live-toolbar button { flex: 0 0 auto; }
+    .live-frame { width: 100%; min-height: 0; flex: 1; border: 0; background: #fff; }
+    .live-message {
+      padding: 8px var(--ds-pad);
+      overflow-wrap: anywhere;
+      color: var(--text-muted);
+      background: var(--bg-raised);
+      font-size: var(--ds-caption);
+    }
+    .live-message[data-state="error"] { color: var(--danger); background: var(--danger-soft); }
+    .live-message:not([data-state="ready"]) { margin: auto; max-width: 32em; background: none; text-align: center; }
+    #browser-notice {
+      flex: none;
+      min-width: 0;
+      padding: max(6px, env(safe-area-inset-top)) max(var(--ds-pad), env(safe-area-inset-right)) 6px max(var(--ds-pad), env(safe-area-inset-left));
+      color: var(--warning);
+      background: var(--warning-soft);
+      font-size: var(--ds-caption);
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+    #browser-notice ~ .workbench-mount .ui-shell { min-height: 100%; }
+    :root[data-browser] .workbench-launch { padding-inline: 10px; }
+    :root[data-browser] .stage-toolbar { display: grid; grid-template-columns: auto auto minmax(48px, 1fr) auto; }
+    :root[data-browser] .stage-toolbar .button { margin: 0; white-space: nowrap; }
+    :root[data-browser] .stage-toolbar .mode-picker { max-width: none; }
+    :root[data-browser] .stage-toolbar select { width: 100%; order: 1; grid-column: 1 / -1; }
+    :root[data-browser] #refresh-preview { grid-column: 4; }
+    :root[data-browser] .stage-toolbar .mode-button { min-width: 44px; }
+    :root[data-browser] .stage-toolbar #preview-live { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+    #preview-live-hint { display: none; }
+    :root[data-browser] #preview-live:not([hidden]) ~ #preview-live-hint {
+      display: block;
+      grid-column: 1 / -1;
+      min-width: 0;
+      color: var(--text-muted);
+      font-size: var(--ds-caption);
+      line-height: 1.4;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+
+    .controls-panel .preview-meta { display: grid; gap: 6px; padding: var(--ds-pad); }
+    .controls-panel .preview-meta-item { padding: 0; border-right: 0; }
+    .controls-panel .preview-meta-item span { white-space: normal; overflow-wrap: anywhere; }
+    @media (max-width: 840px) {
+      .content { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr auto; }
+      .preview-canvas { min-height: 0; }
+    }
+    @media (max-width: 560px) {
+      .content { padding-inline: 8px; }
+      .brand-block { gap: 8px; }
+      .top-actions { gap: 6px; flex-shrink: 0; }
+      .brand-block .eyebrow { display: none; }
+      .brand-mark { width: 34px; height: 34px; border-radius: 10px; }
+      .brand-mark svg { width: 18px; height: 18px; }
+      .top-actions .status-chip { display: none; }
+      .workbench-launch { padding: 7px 10px; }
+      .stage-toolbar .mode-picker { flex: 1 0 92px; max-width: 138px; }
+      .preview-canvas { padding: 4px; }
+      .frame-wrap { padding: 2px; border-radius: 10px; }
+      .frame-wrap[data-mode="phone"] { padding: 8px; border-radius: 23px; }
+      .iframe-shell, .frame-wrap[data-mode="phone"] .iframe-shell { height: calc(100vh - 254px); height: calc(100dvh - 254px); border-radius: 8px; }
+      .frame-wrap[data-mode="phone"] .iframe-shell { border-radius: 16px; }
+      .error-banner { margin: 0 8px 8px; }
+    }
+    @media (max-width: 360px) {
+      :root[data-browser] .stage-toolbar .button { padding-inline: 4px; }
+      .live-toolbar { gap: 4px; padding-inline: 8px; }
+      .live-toolbar .button { padding-inline: 8px; }
+      .stage-toolbar #page-picker:not([hidden]) { flex-basis: 100%; order: 1; }
+      .stage-toolbar .button { flex: 1; }
+    }
+    @media (prefers-reduced-motion: reduce), (update: slow) {
+      *, *::before, *::after {
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+        transition-duration: .01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell" id="app">
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v14H5z"/><path d="m8 15 3-3 2 2 3-4"/><path d="M8 8h.01"/></svg>
+        </div>
+        <div>
+          <p class="eyebrow">Design Studio</p>
+          <h1>预览</h1>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="status-chip" id="status-chip" data-status="idle" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="status-label">等待预览</span>
+        </div>
+        <button class="button button-primary workbench-launch" id="workbench-open" type="button" aria-haspopup="dialog" aria-controls="workbench-view" aria-expanded="false">打开设计工作台</button>
+        <button class="icon-button" id="theme-toggle" type="button" aria-label="切换主题" aria-pressed="false" title="切换主题">
+          <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="panel preview-panel" aria-label="页面预览">
+        <div class="stage-toolbar">
+          <div class="mode-picker" role="group" aria-label="预览外框">
+            <button class="mode-button" type="button" data-mode="web" aria-pressed="true">网页</button>
+            <button class="mode-button" type="button" data-mode="phone" aria-pressed="false">手机</button>
+          </div>
+          <button class="button" id="preview-pick" type="button" aria-pressed="false" hidden>点选改字</button>
+          <button class="button" id="preview-live" type="button" aria-describedby="preview-live-hint" hidden>试用</button>
+          <select id="page-picker" aria-label="切换页面" hidden></select>
+          <select id="state-picker" aria-label="切换页面状态" hidden></select>
+          <select id="link-picker" aria-label="跳转到页面" hidden></select>
+          <button class="button" id="refresh-preview" type="submit" form="workspace-form">
+            <span id="refresh-label">刷新预览</span>
+          </button>
+          <span id="preview-live-hint">安全预览 · 点「试用」在沙箱运行本地脚本</span>
+        </div>
+        <div class="preview-canvas">
+          <div class="frame-wrap" id="frame-wrap" data-mode="web">
+            <div class="frame-speaker" aria-hidden="true"></div>
+            <div class="iframe-shell">
+              <iframe id="preview-frame" title="工作区 HTML 预览" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
+              <div class="empty-state" id="empty-state">
+                <div class="empty-content">
+                  <div class="empty-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h5"/></svg>
+                  </div>
+                  <h3 id="empty-title">还没打开页面</h3>
+                  <p id="empty-copy">点上方“打开设计工作台”，新建设计或选择已有项目。</p>
+                </div>
+              </div>
+              <div class="error-state" id="error-state" hidden>
+                <div class="empty-content">
+                  <div class="empty-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3 20h18L12 4Z"/><path d="M12 9v5M12 17h.01"/></svg>
+                  </div>
+                  <h3>预览加载失败</h3>
+                  <p id="error-state-copy">请检查工作区路径或宿主桥返回的数据。</p>
+                  <div class="error-actions"><button class="button button-primary" id="retry-preview" type="button">重试</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p id="stage-status" role="status">选择项目后，页面会显示在这里</p>
+      </section>
+      <details class="panel controls-panel" id="preview-details">
+        <summary>详情与文件位置</summary>
+        <form class="workspace-bar" id="workspace-form" novalidate>
+          <label class="field-label" for="workspace-path">手动打开网页或文件夹</label>
+          <div class="field-row">
+            <input class="path-input" id="workspace-path" name="workspacePath" type="text" autocomplete="off" spellcheck="false" placeholder="输入文件位置" aria-describedby="workspace-hint">
+            <button class="button button-quiet" id="clear-path" type="button">清空</button>
+            <button class="button button-primary" type="submit">打开</button>
+          </div>
+          <p class="workspace-hint" id="workspace-hint">只预览当前工作区里的网页。</p>
+        </form>
+        <section class="panel-section">
+          <div class="section-heading">
+            <h2 id="source-line">未选择页面</h2>
+            <p id="target-caption">等待打开项目</p>
+          </div>
+          <div class="info-list">
+            <div class="info-item"><div class="info-key">显示方式</div><div class="info-value strong" id="source-kind">未连接</div></div>
+            <div class="info-item"><div class="info-key">文件位置</div><div class="info-value" id="source-url">—</div></div>
+            <div class="info-item"><div class="info-key">最近刷新</div><div class="info-value" id="last-refresh">—</div></div>
+          </div>
+        </section>
+        <div class="preview-meta">
+          <div class="preview-meta-item"><strong>连接</strong><span id="bridge-state">待连接</span></div>
+          <div class="preview-meta-item"><strong>画面</strong><span id="frame-state">未打开</span></div>
+          <div class="preview-meta-item"><strong>交互</strong><span id="interaction-state">暂无操作</span></div>
+        </div>
+      </details>
+    </main>
+
+    <div class="error-banner" id="error-banner" data-visible="false" role="alert">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 20h18L12 4Z"/><path d="M12 9v5M12 17h.01"/></svg>
+      <div class="error-banner-content"><strong id="error-title">预览错误</strong><span id="error-detail"></span></div>
+    </div>
+  </div>
+  <section class="workbench-view" id="workbench-view" role="dialog" aria-modal="true" aria-label="设计工作台" hidden>
+    <header class="workbench-head">
+      <div class="workbench-head-copy">
+        <strong>设计工作台</strong>
+        <span>新建、编辑和导出你的作品</span>
+      </div>
+      <button class="button button-quiet workbench-close" id="workbench-close" type="button">返回预览</button>
+    </header>
+    <div class="workbench-mount" id="workbench-mount">
+      <div class="workbench-load-state" id="workbench-load-state" role="status" aria-live="polite">
+        <strong>工作台尚未打开</strong>
+        <span>正在准备设计工具…</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="live-view" id="live-view" role="dialog" aria-modal="true" aria-label="试用页面" hidden>
+    <header class="live-toolbar">
+      <button class="button" id="live-back" type="button">返回</button>
+      <strong id="live-title">本地脚本试用</strong>
+      <button class="button" id="live-refresh" type="button">刷新</button>
+      <button class="button button-primary" id="live-exit" type="button">退出试用</button>
+    </header>
+    <p class="live-message" id="live-message" role="status">仅在用户主动开启时运行本地脚本；沙箱禁止同源访问，并限制外部网络资源。</p>
+    <iframe class="live-frame" id="live-frame" title="本地脚本试用" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
+  </section>
+
+  <script src="/__aicode/aicode.js"></script>
+  <script>
+    (() => {
+      'use strict';
+
+      const CHANNEL = 'aicode-design-studio';
+      const VERSION = 1;
+      const MAX_PAYLOAD_BYTES = 32 * 1024;
+      const MAX_MESSAGE_BYTES = 40 * 1024;
+      const MAX_SRCDOC_BYTES = 2 * 1024 * 1024;
+      const MAX_REQUEST_ID_LENGTH = 128;
+      const MAX_JSON_STRING_LENGTH = 8 * 1024;
+      const MAX_JSON_DEPTH = 8;
+      const MAX_JSON_KEYS = 128;
+      const MAX_JSON_ARRAY_ITEMS = 128;
+      const RESERVED_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+      const MESSAGE_TYPES = new Set([
+        'preview:ready',
+        'element:hover',
+        'element:select',
+        'region:select',
+        'text-edit-request',
+        'preview:navigate',
+        'preview:runtime-error',
+        'preview:resource-error',
+        'preview:state-change'
+      ]);
+      const configuredParentOrigin = window.__AICODE_PREVIEW_CONFIG__
+        && typeof window.__AICODE_PREVIEW_CONFIG__.parentOrigin === 'string'
+        ? window.__AICODE_PREVIEW_CONFIG__.parentOrigin
+        : '';
+      const referrerOrigin = document.referrer ? safeOrigin(document.referrer) : '';
+      const ancestorOrigin = window.location.ancestorOrigins && window.location.ancestorOrigins.length
+        ? window.location.ancestorOrigins[0]
+        : '';
+      const parentOrigin = configuredParentOrigin && configuredParentOrigin !== '*'
+        ? configuredParentOrigin
+        : referrerOrigin || ancestorOrigin || '';
+      const root = document.documentElement;
+      const pathInput = document.getElementById('workspace-path');
+      const workspaceHint = document.getElementById('workspace-hint');
+      const defaultWorkspaceHint = workspaceHint.textContent;
+      const workspaceForm = document.getElementById('workspace-form');
+      const refreshButton = document.getElementById('refresh-preview');
+      const refreshLabel = document.getElementById('refresh-label');
+      const clearPathButton = document.getElementById('clear-path');
+      const retryButton = document.getElementById('retry-preview');
+      const themeToggle = document.getElementById('theme-toggle');
+      const themeIcon = document.getElementById('theme-icon');
+      const statusChip = document.getElementById('status-chip');
+      const statusLabel = document.getElementById('status-label');
+      const stageStatus = document.getElementById('stage-status');
+      const sourceLine = document.getElementById('source-line');
+      const sourceKind = document.getElementById('source-kind');
+      const sourceUrl = document.getElementById('source-url');
+      const targetCaption = document.getElementById('target-caption');
+      const lastRefresh = document.getElementById('last-refresh');
+      const bridgeState = document.getElementById('bridge-state');
+      const frameState = document.getElementById('frame-state');
+      const interactionState = document.getElementById('interaction-state');
+      const frameWrap = document.getElementById('frame-wrap');
+      let frame = document.getElementById('preview-frame');
+      const pickButton = document.getElementById('preview-pick');
+      const pageHistory = [];
+      let picking = false;
+      const emptyState = document.getElementById('empty-state');
+      const emptyTitle = document.getElementById('empty-title');
+      const emptyCopy = document.getElementById('empty-copy');
+      const errorState = document.getElementById('error-state');
+      const errorStateCopy = document.getElementById('error-state-copy');
+      const errorBanner = document.getElementById('error-banner');
+      const errorTitle = document.getElementById('error-title');
+      const errorDetail = document.getElementById('error-detail');
+      const appShell = document.getElementById('app');
+      const workbenchOpen = document.getElementById('workbench-open');
+      const workbenchView = document.getElementById('workbench-view');
+      const workbenchClose = document.getElementById('workbench-close');
+      const workbenchMount = document.getElementById('workbench-mount');
+      const workbenchLoadState = document.getElementById('workbench-load-state');
+      let context = null;
+      let contextRevision = 0;
+      let lifecycleSubscribed = false;
+      let lifecycleRevision = 0;
+      let previewPaused = false;
+      let reopenWorkbench = false;
+      let trustedPreviewMessages = new WeakSet();
+      let trustedPreviewPayloads = new WeakSet();
+      let lastTrustedPreviewPayloadJson = '';
+      const previewMessageSubscribers = new Set();
+      let lifecycleUnsubscribe = null;
+      let backHandlerRegistered = false;
+      let backUnsubscribe = null;
+      let pathInputDirty = pathInput.value !== '';
+      let currentRequestId = '';
+      let currentSource = null;
+      let currentSafePreview = null;
+      let previewPages = [];
+      let pendingGroup = null;
+      let pendingBinding = null;
+      const isBindingPending = () => pendingBinding !== null;
+      let previewTools;
+      let surfaceRevision = 0;
+      let lastSavedExport = null;
+      let frameReady = false;
+      let finishFrameWait = null;
+      let pendingDisplay = null;
+      let previewSwitch = null;
+      let snapshotImage = null;
+      let selectedTheme = 'dark';
+      let loading = false;
+      let workbenchUi = null;
+      let studioOverlay = null;
+      let browserWorkbench = null;
+      let browserPreviewContext = null;
+      let getPreviewDimensions = () => ({ width: 393, height: 873 });
+      let workbenchRequest = 0;
+      let backgroundOverflow = null;
+
+      function safeOrigin(value) {
+        try { return new URL(value, window.location.href).origin; } catch (_) { return ''; }
+      }
+
+      function byteLength(value) {
+        try { return new TextEncoder().encode(value).byteLength; } catch (_) { return value.length * 2; }
+      }
+
+      function isPlainObject(value) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+        const proto = Object.getPrototypeOf(value);
+        return proto === Object.prototype || proto === null;
+      }
+
+      function isBoundedString(value, min, max) {
+        if (typeof value !== 'string' || value.length < min || value.length > max) return false;
+        for (let index = 0; index < value.length; index += 1) {
+          const code = value.charCodeAt(index);
+          if ((code <= 8 || code >= 14 && code <= 31) || code === 127) return false;
+        }
+        return true;
+      }
+
+      function isJsonValue(value, depth, seen) {
+        const level = depth || 0;
+        const visited = seen || new WeakSet();
+        if (value === null || typeof value === 'boolean') return true;
+        if (typeof value === 'string') return value.length <= MAX_JSON_STRING_LENGTH;
+        if (typeof value === 'number') return Number.isFinite(value);
+        if (level > MAX_JSON_DEPTH || typeof value !== 'object' || visited.has(value)) return false;
+        visited.add(value);
+        let valid = true;
+        if (Array.isArray(value)) {
+          valid = value.length <= MAX_JSON_ARRAY_ITEMS && value.every(item => isJsonValue(item, level + 1, visited));
+        } else if (isPlainObject(value)) {
+          const keys = Object.keys(value);
+          valid = keys.length <= MAX_JSON_KEYS && keys.every(key => !RESERVED_KEYS.has(key)
+            && key.length <= 128 && isJsonValue(value[key], level + 1, visited));
+        } else {
+          valid = false;
+        }
+        visited.delete(value);
+        return valid;
+      }
+
+      function hasOnlyKeys(value, allowed, required) {
+        if (!isPlainObject(value)) return false;
+        const allowedSet = new Set(allowed);
+        const keys = Object.keys(value);
+        return keys.every(key => allowedSet.has(key) && !RESERVED_KEYS.has(key))
+          && (required || []).every(key => Object.prototype.hasOwnProperty.call(value, key));
+      }
+
+      function isFiniteNumber(value) {
+        return typeof value === 'number' && Number.isFinite(value);
+      }
+
+      function isPoint(value) {
+        return hasOnlyKeys(value, ['x', 'y'], ['x', 'y'])
+          && isFiniteNumber(value.x) && isFiniteNumber(value.y)
+          && Math.abs(value.x) <= 100000 && Math.abs(value.y) <= 100000;
+      }
+
+      function isRect(value) {
+        return hasOnlyKeys(value, ['x', 'y', 'width', 'height'], ['x', 'y', 'width', 'height'])
+          && isFiniteNumber(value.x) && isFiniteNumber(value.y)
+          && isFiniteNumber(value.width) && isFiniteNumber(value.height)
+          && Math.abs(value.x) <= 100000 && Math.abs(value.y) <= 100000
+          && value.width >= 0 && value.height >= 0
+          && value.width <= 100000 && value.height <= 100000;
+      }
+
+      function isViewport(value) {
+        return hasOnlyKeys(value, ['width', 'height'], ['width', 'height'])
+          && Number.isInteger(value.width) && Number.isInteger(value.height)
+          && value.width > 0 && value.height > 0
+          && value.width <= 100000 && value.height <= 100000;
+      }
+
+      function isElementSummary(value) {
+        if (!hasOnlyKeys(value, ['tag', 'selector', 'text', 'role', 'ariaLabel', 'id', 'classes'], ['tag', 'selector'])) return false;
+        if (!isBoundedString(value.tag, 1, 64) || !/^[a-z][a-z0-9-]*$/i.test(value.tag)) return false;
+        if (!isBoundedString(value.selector, 1, 1024)) return false;
+        for (const key of ['text', 'role', 'ariaLabel', 'id']) {
+          if (value[key] !== undefined && !isBoundedString(value[key], 0, key === 'text' ? 2048 : 256)) return false;
+        }
+        return value.classes === undefined || (Array.isArray(value.classes)
+          && value.classes.length <= 32 && value.classes.every(item => isBoundedString(item, 1, 128)));
+      }
+
+      function isStringArray(value, maxItems, maxLength) {
+        return Array.isArray(value) && value.length <= maxItems
+          && value.every(item => isBoundedString(item, 1, maxLength));
+      }
+
+      function isSafeNavigationUrl(value) {
+        if (!isBoundedString(value, 1, 2048) || value.trim() !== value) return false;
+        const lower = value.toLowerCase();
+        const blockedSchemes = ['javascript:', 'data:', 'vbscript:', 'file:', 'blob:'];
+        const slash = String.fromCharCode(92);
+        if (blockedSchemes.some(scheme => lower.startsWith(scheme))
+          || lower.startsWith('//') || lower.startsWith('http://') || lower.startsWith('https://')
+          || value.includes(slash)) return false;
+        try {
+          let decoded = value;
+          for (let pass = 0; pass < 4; pass += 1) {
+            const next = decodeURIComponent(decoded);
+            if (next === decoded) break;
+            decoded = next;
+          }
+          if (decoded.includes(slash)) return false;
+          const segments = decoded.replace(/[?#]/g, '/').split('/');
+          if (segments.some(segment => segment === '..')) return false;
+          const base = new URL('https://preview.invalid/base/path/index.html');
+          const target = new URL(value, base);
+          return target.origin === base.origin;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function isValidPayload(type, payload) {
+        if (!isPlainObject(payload)) return false;
+        switch (type) {
+          case 'preview:ready':
+            return hasOnlyKeys(payload, ['title', 'viewport', 'capabilities'])
+              && (payload.title === undefined || isBoundedString(payload.title, 0, 256))
+              && (payload.viewport === undefined || isViewport(payload.viewport))
+              && (payload.capabilities === undefined || isStringArray(payload.capabilities, 32, 64));
+          case 'element:hover':
+            return hasOnlyKeys(payload, ['element', 'rect', 'point'], ['element', 'rect', 'point'])
+              && (payload.element === null || isElementSummary(payload.element))
+              && (payload.rect === null || isRect(payload.rect)) && isPoint(payload.point);
+          case 'element:select':
+            return hasOnlyKeys(payload, ['element', 'rect', 'point'], ['element', 'rect'])
+              && isElementSummary(payload.element) && isRect(payload.rect)
+              && (payload.point === undefined || isPoint(payload.point));
+          case 'region:select':
+            return hasOnlyKeys(payload, ['rect', 'elements'], ['rect', 'elements'])
+              && isRect(payload.rect) && Array.isArray(payload.elements)
+              && payload.elements.length <= 128 && payload.elements.every(isElementSummary);
+          case 'text-edit-request':
+            return hasOnlyKeys(payload, ['element', 'text', 'range'], ['element', 'text'])
+              && isElementSummary(payload.element) && isBoundedString(payload.text, 0, 4096)
+              && (payload.range === undefined || (hasOnlyKeys(payload.range, ['start', 'end'], ['start', 'end'])
+                && Number.isInteger(payload.range.start) && Number.isInteger(payload.range.end)
+                && payload.range.start >= 0 && payload.range.end >= payload.range.start
+                && payload.range.end <= 100000));
+          case 'preview:navigate':
+            return hasOnlyKeys(payload, ['url'], ['url']) && isSafeNavigationUrl(payload.url);
+          case 'preview:runtime-error':
+            return hasOnlyKeys(payload, ['message', 'name', 'stack', 'line', 'column'], ['message'])
+              && isBoundedString(payload.message, 1, 4096)
+              && (payload.name === undefined || isBoundedString(payload.name, 0, 256))
+              && (payload.stack === undefined || isBoundedString(payload.stack, 0, 8192))
+              && (payload.line === undefined || (Number.isInteger(payload.line) && payload.line >= 0 && payload.line <= 100000000))
+              && (payload.column === undefined || (Number.isInteger(payload.column) && payload.column >= 0 && payload.column <= 100000000));
+          case 'preview:resource-error':
+            return hasOnlyKeys(payload, ['tag', 'src', 'message'], ['tag'])
+              && isBoundedString(payload.tag, 1, 64) && /^[a-z][a-z0-9-]*$/i.test(payload.tag)
+              && (payload.src === undefined || isBoundedString(payload.src, 0, 2048))
+              && (payload.message === undefined || isBoundedString(payload.message, 0, 1024));
+          case 'preview:state-change':
+            return hasOnlyKeys(payload, ['state', 'detail'], ['state'])
+              && isBoundedString(payload.state, 1, 128)
+              && /^[a-z][a-z0-9._:-]*$/i.test(payload.state)
+              && (payload.detail === undefined || isBoundedString(payload.detail, 0, 1024));
+          default:
+            return false;
+        }
+      }
+
+      function readEnvelope(data) {
+        if (!isPlainObject(data) || !hasOnlyKeys(data, ['channel', 'version', 'type', 'requestId', 'payload'], ['channel', 'version', 'type', 'payload'])) return null;
+        if (data.channel !== CHANNEL || data.version !== VERSION || !MESSAGE_TYPES.has(data.type)) return null;
+        if (data.requestId !== undefined && (!isBoundedString(data.requestId, 1, MAX_REQUEST_ID_LENGTH) || Array.from(data.requestId).some(character => /\s/.test(character)))) return null;
+        if (!isJsonValue(data.payload) || !isValidPayload(data.type, data.payload)) return null;
+        let serialized;
+        try { serialized = JSON.stringify(data); } catch (_) { return null; }
+        if (byteLength(serialized) > MAX_MESSAGE_BYTES || byteLength(JSON.stringify(data.payload)) > MAX_PAYLOAD_BYTES) return null;
+        return { type: data.type, requestId: data.requestId || '', payload: data.payload };
+      }
+
+      function setStatus(kind, label) {
+        statusChip.dataset.status = kind;
+        statusLabel.textContent = label;
+      }
+
+      function setWorkbenchState(state, title, detail) {
+        workbenchLoadState.dataset.state = state;
+        workbenchLoadState.replaceChildren();
+        const heading = document.createElement('strong');
+        heading.textContent = title;
+        const copy = document.createElement('span');
+        copy.textContent = detail;
+        workbenchLoadState.append(heading, copy);
+        workbenchLoadState.hidden = false;
+      }
+
+      function showWorkbenchWaiting() {
+        if (browserBridge()?.state?.connected !== true) {
+          setWorkbenchState('waiting', '等待连接 AiCode', '请在工作台入口点「复制临时链接」，再粘贴到此标签的地址栏打开。');
+        } else if (document.hidden) {
+          setWorkbenchState('waiting', '已连接 AiCode，工作台在后台', '请切回 AiCode 内置浏览器中的此标签。回到前台后，工作区核验通过就会自动继续。');
+        } else {
+          setWorkbenchState('waiting', '已连接 AiCode，等待核验工作区', '核验通过后会自动继续打开工作台。');
+        }
+      }
+
+      function activePreviewScreenId() {
+        return currentSource?.id || '';
+      }
+
+      function browserBridge() {
+        return window.aicode?.browser && typeof window.aicode.browser.request === 'function'
+          ? window.aicode.browser : null;
+      }
+
+      function browserMode() {
+        return Boolean(browserBridge());
+      }
+
+      function notifyBrowser(message, kind = 'info') {
+        if (!workbenchView.hidden && workbenchUi?.toast) workbenchUi.toast(message, kind);
+        else stageStatus.textContent = message;
+      }
+
+      async function navigateBrowserPanel(panel) {
+        browserWorkbench?.close();
+        if (picking) setPicking(false);
+        if (workbenchView.hidden) await openWorkbench();
+        if (panel === 'preview' && (!currentSafePreview || !errorState.hidden)) return false;
+        if (!workbenchUi?.navigate) throw new Error('设计工作台尚未就绪。');
+        return await workbenchUi.navigate(panel) === true && workbenchUi?.getState?.().status !== 'error';
+      }
+
+      async function refreshBrowserPreview(detail) {
+        if (!currentSource || loading || previewPaused || (detail.path && detail.path !== currentSource.url)) return false;
+        const syncing = detail.command === 'snapshot';
+        if (syncing && (document.hidden || previewSwitch || getWorkspacePath() !== detail.path)) return false;
+        if (workbenchUi?.studioState?.().dirty || pathInputDirty || browserWorkbench?.isLive()) {
+          if (!syncing) notifyBrowser('正在编辑或试用，已保留当前内容。完成后请回画布刷新。');
+          return false;
+        }
+        const ready = await requestPreview('manual-refresh');
+        if (syncing) return ready;
+        if (!ready) throw new Error(errorDetail.textContent || '刷新失败，请重新打开网页。');
+        notifyBrowser('预览已刷新。');
+        return true;
+      }
+
+      async function setupBrowserWorkbench() {
+        const bridge = browserBridge();
+        if (!bridge || browserWorkbench) return browserWorkbench;
+        root.dataset.browser = 'true';
+        workbenchOpen.textContent = '设计工作台';
+        const module = await import('../ui/browser-workbench.mjs');
+        browserWorkbench = module.createBrowserWorkbench({
+          window,
+          document,
+          browser: bridge,
+          getStudio: () => workbenchUi,
+          isBindingPending,
+          getCurrentPreviewSource: () => currentSafePreview && !previewPaused ? currentSource : null,
+          makeWorkbenchContext,
+          getPreviewContext: () => previewPaused || document.hidden ? null : browserPreviewContext,
+          notify: notifyBrowser,
+          open: (path, siblings, isCurrent, signal) => makeWorkbenchContext().onOpenPath({ path, siblings, isCurrent, signal }),
+          navigate: navigateBrowserPanel,
+          getScreens: exportScreens,
+          select: selectToolPreview,
+          setPicking: active => workbenchUi?.setPicking?.(active) === true,
+          onRefresh: refreshBrowserPreview,
+          renderSnapshot: (id, signal) => renderPreviewImage(id, signal, false),
+          getDockMap,
+        });
+        return browserWorkbench;
+      }
+
+      function designScreens() {
+        return previewPages.map(({ source, preview, layout }) => ({
+          id: source.id, title: source.title, ...getPreviewDimensions(preview.srcdoc), ...layout, status: 'ready', preview,
+        }));
+      }
+
+      function rememberCanvas() {
+        const screens = workbenchUi?.getDesignScreens?.();
+        if (!screens?.length || !previewPages.length) return;
+        const ordered = [];
+        for (const screen of screens) {
+          const page = previewPages.find(item => item.source.id === screen.id);
+          if (!page) continue;
+          const original = getPreviewDimensions(page.preview.srcdoc);
+          const { width, height, device, orientation } = screen;
+          page.layout = {
+            ...(width !== original.width || height !== original.height ? { width, height } : {}),
+            ...(device ? { device } : {}), ...(orientation ? { orientation } : {}),
+          };
+          ordered.push(page);
+        }
+        if (ordered.length === previewPages.length) previewPages = ordered;
+      }
+
+      function pageSize(page) {
+        const screen = workbenchUi?.getDesignScreens?.()?.find(item => item.id === page.source.id);
+        const { width, height } = screen || (page.layout?.width ? page.layout : getPreviewDimensions(page.preview.srcdoc));
+        return { width, height };
+      }
+
+      function syncPagePicker() {
+        if (!previewPages.length) pageHistory.length = 0;
+        const picker = document.getElementById('page-picker');
+        picker.hidden = previewPages.length < 2;
+        picker.replaceChildren();
+        if (!picker.hidden) previewPages.forEach(({ source }, index) => {
+          const option = document.createElement('option');
+          option.value = source.id;
+          option.textContent = `${index + 1}/${previewPages.length} · ${source.title}`;
+          picker.append(option);
+        });
+        picker.value = activePreviewScreenId();
+        const statePicker = document.getElementById('state-picker');
+        const page = previewPages.find(item => item.source.id === activePreviewScreenId());
+        const states = page?.states || [];
+        statePicker.hidden = states.length < 2;
+        statePicker.replaceChildren();
+        if (!statePicker.hidden) {
+          states.forEach(state => {
+            const option = document.createElement('option');
+            option.value = state.name;
+            option.textContent = state.label;
+            statePicker.append(option);
+          });
+          statePicker.value = page.state;
+        }
+        const linkPicker = document.getElementById('link-picker');
+        const links = snapshotImage && page ? getPreviewOptions(page.source.id).links : [];
+        linkPicker.hidden = !links.length;
+        linkPicker.replaceChildren();
+        if (links.length) {
+          const prompt = new Option('跳转到页面', '');
+          prompt.disabled = true;
+          linkPicker.append(prompt);
+          for (const link of links) linkPicker.append(new Option(link.label, link.url));
+          linkPicker.value = '';
+        }
+      }
+
+      function getPreviewOptions(id) {
+        const page = previewPages.find(item => item.source.id === id);
+        if (!page) return null;
+        const links = [];
+        for (const url of page.links) {
+          const dest = linkDestination(page, url);
+          if (!dest) continue;
+          const { target, state } = dest;
+          const label = target.states.find(item => item.name === state)?.label;
+          links.push({ url, label: [target.source.title, label].filter(Boolean).join(' · ') });
+        }
+        return { states: page.states, state: page.state, links, mockApplied: page.mockData !== null };
+      }
+
+      function selectPreviewState(id, state, manual = true) {
+        const page = previewPages.find(item => item.source.id === id);
+        if (!page || !page.states.some(item => item.name === state) || previewPaused || loading || !currentSafePreview) return false;
+        if (state === page.state) return selectPreviewScreen(id);
+        let srcdoc;
+        try {
+          srcdoc = previewTools.withPreviewState(page.preview.srcdoc, state);
+          const total = previewPages.reduce((size, item) => size + byteLength(item === page ? srcdoc : item.preview.srcdoc), 0);
+          if (total > 6 * 1024 * 1024) return false;
+        } catch { return false; }
+        rememberCanvas();
+        page.preview = { ...page.preview, srcdoc };
+        page.state = state;
+        if (manual || page.mockData === null) page.manualState = state;
+        return selectPreviewScreen(id, true);
+      }
+
+      function applyMockGroup(data) {
+        const id = activePreviewScreenId();
+        if (previewPaused || loading || !currentSafePreview || !id || !previewPages.length) {
+          throw new Error('请先打开要预览的页面。');
+        }
+        let bindings = 0;
+        let bytes = 0;
+        const warnings = new Set();
+        rememberCanvas();
+        const pages = previewPages.map(page => {
+          const result = data === null ? { srcdoc: page.original, bindings: 0, warnings: [] }
+            : previewTools.applyMockPreview(page.original, data);
+          const state = data === null ? page.manualState : result.state || page.state;
+          const srcdoc = state && state !== previewTools.previewRootState(result.srcdoc)
+            ? previewTools.withPreviewState(result.srcdoc, state) : result.srcdoc;
+          bytes += byteLength(srcdoc);
+          if (bytes > 6 * 1024 * 1024) throw new Error('应用后整组画面超过 6 MiB，请减少模拟数据。');
+          bindings += result.bindings;
+          for (const warning of result.warnings) warnings.add(warning);
+          return { ...page, state, links: previewTools.previewOptions(srcdoc).links,
+            preview: { ...page.preview, srcdoc }, mockData: data };
+        });
+        previewPages = pages;
+        selectPreviewScreen(id, true);
+        return { bindings, warnings: [...warnings].slice(0, 20), screens: pages.length };
+      }
+
+      function exportScreens() {
+        const screens = workbenchUi?.getDesignScreens?.() || designScreens();
+        return screens.flatMap(({ id, title, width, height }) => {
+          const page = previewPages.find(item => item.source.id === id);
+          return page ? [{ id, title, width, height, path: page.source.url, html: page.preview.srcdoc }] : [];
+        });
+      }
+
+      function selectPreviewScreen(id, redraw = false) {
+        if (pendingBinding) return false;
+        const page = previewPages.find(item => item.source.id === id);
+        if (!page || previewPaused || loading) return false;
+        previewSwitch?.cancel();
+        if (!redraw && page.source === currentSource && errorState.hidden) return true;
+        const token = currentContextToken();
+        clearPreviewSurface();
+        currentRequestId = page.requestId;
+        trustedPreviewMessages = new WeakSet();
+        trustedPreviewPayloads = new WeakSet();
+        lastTrustedPreviewPayloadJson = '';
+        currentSource = page.source;
+        currentSafePreview = page.preview;
+        pathInput.value = page.source.url;
+        pathInputDirty = false;
+        sourceUrl.textContent = page.source.url;
+        sourceLine.textContent = page.source.label;
+        sourceKind.textContent = '正在切换';
+        if (redraw) workbenchUi?.updateDesignScreens(designScreens(), page.requestId);
+        workbenchUi?.selectDesignScreen(id, page.requestId);
+        clearError();
+        syncPagePicker();
+        const revision = surfaceRevision;
+        pendingDisplay = displayPreview(page, token, revision).then(ready => {
+          if (ready) browserWorkbench?.updateSource();
+        }).catch(error => {
+          if (revision === surfaceRevision && currentSource === page.source) {
+            clearPreviewSurface();
+            setError('无法显示所选画面', error.message, true);
+          }
+        });
+        return true;
+      }
+
+      function linkDestination(from, url) {
+        if (!from?.links.includes(url) || !isSafeNavigationUrl(url)) return null;
+        const [name, state] = url.split('?state=');
+        const folder = from.source.url.slice(0, from.source.url.lastIndexOf('/') + 1);
+        const target = !name ? from : /^[^./\\:][^/\\:]*\.html?$/iu.test(name)
+          && previewPages.find(item => item.source.url === folder + name);
+        if (!target || (state && !target.states.some(item => item.name === state))) return null;
+        return { target, state };
+      }
+
+      function followPageLink(from, url) {
+        const dest = linkDestination(from, url);
+        if (!dest) return false;
+        const { target, state } = dest;
+        const previous = { from: from.source.id, state: from.state, to: target.source.id };
+        if (!(state ? selectPreviewState(previous.to, state, false) : selectPreviewScreen(previous.to))) return false;
+        if (target !== from || previous.state !== target.state) {
+          pageHistory.push(previous);
+          if (pageHistory.length > 64) pageHistory.shift();
+        }
+        return true;
+      }
+
+      function backToLinkedPage() {
+        const previous = pageHistory.at(-1);
+        if (!previous || previous.to !== activePreviewScreenId()) return false;
+        if (!(previous.state ? selectPreviewState(previous.from, previous.state, false) : selectPreviewScreen(previous.from))) return false;
+        pageHistory.pop();
+        return true;
+      }
+
+      function setPicking(active) {
+        if (active) previewSwitch?.cancel();
+        picking = active;
+        pickButton.textContent = active ? '取消点选' : '点选改字';
+        pickButton.setAttribute('aria-pressed', String(active));
+        if (!frameReady) return;
+        frame.contentWindow.postMessage({ channel: CHANNEL, version: VERSION, type: active ? 'picker:start' : 'picker:stop' }, '*');
+        const page = previewPages.find(item => item.source === currentSource);
+        stageStatus.textContent = active ? '点一下画面里要修改的文字。' : previewStatus(page, true, previewPages.length);
+      }
+
+      function acceptDeviceMessage(screenId, data, signal) {
+        if (loading || previewPaused || signal?.aborted || !workbenchUi || workbenchView.hidden) return false;
+        const page = previewPages.find(item => item.source.id === screenId);
+        const envelope = readEnvelope(data);
+        if (!page || !envelope || envelope.requestId !== page.requestId) return false;
+        if (envelope.type === 'preview:navigate') return followPageLink(page, envelope.payload.url);
+        if (envelope.type !== 'element:select') return false;
+        if (browserMode()) {
+          if (!signal || !workbenchUi.editDeviceElement) return false;
+          void workbenchUi.editDeviceElement(screenId, envelope.payload.element.selector, signal);
+          return true;
+        }
+        if (!selectPreviewScreen(screenId)) return false;
+        publishTrustedPreviewMessage(envelope);
+        void workbenchUi.navigate('element-edit');
+        return true;
+      }
+
+      function acceptCanvasPreviewMessage(message) {
+        if (!currentSafePreview || !isPlainObject(message) || message.type !== 'element:select'
+          || message.screenId !== activePreviewScreenId()) return false;
+        const envelope = readEnvelope({
+          channel: CHANNEL,
+          version: VERSION,
+          type: 'element:select',
+          requestId: currentRequestId,
+          payload: message.payload,
+        });
+        if (!envelope) return false;
+        publishTrustedPreviewMessage(envelope);
+        return true;
+      }
+
+      async function getDockMap(id, signal) {
+        const page = previewPages.find(item => item.source === currentSource && item.source.id === id);
+        if (!page || !page.fingerprint || signal.aborted) return;
+        const { width, height } = pageSize(page);
+        const map = { fingerprint: page.fingerprint, width, height, targets: [] };
+        if (!frameReady || !window.MessageChannel) return map;
+        const { port1, port2 } = new MessageChannel();
+        return new Promise(resolve => {
+          const timer = setTimeout(finish, 850);
+          function finish() {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', finish);
+            port1.close();
+            resolve(map);
+          }
+          signal.addEventListener('abort', finish, { once: true });
+          port1.onmessage = ({ data }) => {
+            if (data?.fingerprint === map.fingerprint && data.width === width && data.height === height
+              && Array.isArray(data.targets) && data.targets.length <= 384) map.targets = data.targets;
+            finish();
+          };
+          frame.contentWindow.postMessage({ channel: CHANNEL, version: VERSION, type: 'picker:dock', requestId: currentRequestId }, '*', [port2]);
+        });
+      }
+
+      function getPreviewSnapshot(screenId) {
+        if (!snapshotImage || !currentSafePreview || screenId !== activePreviewScreenId()) return '';
+        const page = previewPages.find(item => item.source.id === screenId);
+        if (!page) return '';
+        const { width, height } = pageSize(page);
+        return snapshotImage.naturalWidth === width && snapshotImage.naturalHeight === height ? snapshotImage.src : '';
+      }
+
+      async function renderPreviewImage(screenId, signal, jpeg, deviceSize) {
+        const token = currentContextToken();
+        const page = previewPages.find(item => item.source.id === screenId);
+        if (!page || previewPaused || signal?.aborted) throw new Error('页面已切换，请重新选择要导出的画面。');
+        const preview = page.preview;
+        const original = pageSize(page);
+        const size = deviceSize || original;
+        let url = jpeg || size.width !== original.width || size.height !== original.height ? '' : getPreviewSnapshot(screenId);
+        if (!url) {
+          const { createStaticPreview } = await import('../ui/static-preview.mjs');
+          const image = await createStaticPreview(document, preview.srcdoc, { ...size, signal, jpeg });
+          url = jpeg ? image : image.src;
+        }
+        if (!(await currentContextMatches(token)) || signal?.aborted || !previewPages.includes(page) || page.preview !== preview
+          || pageSize(page).width !== original.width || pageSize(page).height !== original.height) {
+          throw new Error('预览已变化，图片未导出。');
+        }
+        return url;
+      }
+
+      function makeWorkbenchContext(source = context) {
+        const bridge = window.aicode || null;
+        const initialScreens = designScreens();
+        const scope = contextIdentity(source);
+        return {
+          ...(source && typeof source === 'object' ? source : {}),
+          workspace: scope?.workspace || '',
+          contextKey: scope?.contextKey || '',
+          sessionId: typeof source?.sessionId === 'string' ? source.sessionId : '',
+          initialScreens,
+          aicode: bridge,
+          fs: bridge && bridge.fs ? bridge.fs : null,
+          theme: selectedTheme,
+          subscribePreviewMessages,
+          studioOverlay,
+          isTrustedPreviewMessage,
+          getPreviewSnapshot,
+          renderPreviewPng: (id, signal) => renderPreviewImage(id, signal, false),
+          renderPreviewJpeg: (id, signal) => renderPreviewImage(id, signal, true),
+          getLastSavedExport: () => lastSavedExport,
+          onExportSaved: ({ path, bytes }) => {
+            if (sameContext(source, context)) lastSavedExport = { path, sizeBytes: bytes, fileName: path.split('/').pop() };
+          },
+          getCurrentPreviewSource: () => currentSource,
+          getCurrentPreviewHtml: () => currentSafePreview?.srcdoc || '',
+          supportsScreenGroup: true,
+          onSelectPreviewScreen: selectPreviewScreen,
+          getPreviewOptions,
+          onSelectPreviewState: selectPreviewState,
+          onFollowPreviewLink: (id, url) => followPageLink(previewPages.find(item => item.source.id === id), url),
+          getAppliedMockData: () => previewPages[0]?.mockData ?? null,
+          onApplyMockPreview: applyMockGroup,
+          onOpenPath: async ({ path, siblings = [], fromPreview = false, isCurrent, signal, binding }) => {
+            if (!bridge || typeof bridge.invoke !== 'function' || typeof path !== 'string' || !path) {
+              throw new Error('当前宿主未提供安全预览打开能力。');
+            }
+            if (!sameContext(source, context)) return false;
+            if (fromPreview && !siblings.length) {
+              const page = previewPages.find(item => item.source.url === path);
+              if (page && (isCurrent || signal)) return selectToolPreview(page.source.id, isCurrent, signal);
+              if (page) return await currentContextMatches(currentContextToken())
+                && previewPages.includes(page) && selectPreviewScreen(page.source.id);
+            }
+            const opened = await requestPreview('project-open', siblings, { path, isCurrent, signal, binding });
+            if (isCurrent || signal) return opened === true && Boolean(currentSafePreview);
+            if (opened !== true || !currentSafePreview) throw new Error(errorBanner.dataset.visible === 'true' && errorDetail.textContent || '预览加载失败，项目尚未打开。');
+            return true;
+          },
+          onProjectOpened: () => {
+            if (browserMode()) return navigateBrowserPanel('preview');
+            if (workbenchUi) void workbenchUi.navigate('preview');
+          },
+          getExportScreens: exportScreens,
+          exportTitle: () => currentSource?.title || 'Design Studio 安全快照',
+          onCanvasPreviewMessage: acceptCanvasPreviewMessage,
+          onDevicePreviewMessage: acceptDeviceMessage,
+          onPreviewBack: backToLinkedPage,
+          previewRequestId: currentRequestId,
+          onBack: () => {
+            if (workbenchUi?.handleBack?.()) return true;
+            return false;
+          },
+          registerSystemBackHandler: (handler) => workbenchUi?.registerBackHandler?.(handler) || (() => {}),
+          returnToPreview: () => {
+            if (browserMode()) return navigateBrowserPanel('preview');
+            if (workbenchUi) void workbenchUi.navigate('preview');
+          },
+        };
+      }
+
+      function closeWorkbench() {
+        workbenchRequest += 1;
+        studioOverlay?.close();
+        rememberCanvas();
+        syncPagePicker();
+        if (!browserMode() || !workbenchUi) {
+          if (workbenchUi) workbenchUi.dispose();
+          workbenchUi = null;
+          workbenchMount.querySelectorAll('.ui-shell').forEach(node => node.remove());
+          workbenchLoadState.hidden = false;
+          workbenchView.dataset.ready = 'false';
+        }
+        workbenchView.hidden = true;
+        if (backgroundOverflow) {
+          document.documentElement.style.overflow = backgroundOverflow.html;
+          document.body.style.overflow = backgroundOverflow.body;
+          backgroundOverflow = null;
+        }
+        appShell.inert = false;
+        appShell.removeAttribute('aria-hidden');
+        workbenchOpen.setAttribute('aria-expanded', 'false');
+        workbenchOpen.focus();
+      }
+
+      async function openWorkbench() {
+        if (!workbenchView.hidden) return;
+        reopenWorkbench = false;
+        backgroundOverflow = { html: document.documentElement.style.overflow, body: document.body.style.overflow };
+        document.documentElement.style.overflow = 'hidden';
+        document.body.style.overflow = 'hidden';
+        workbenchView.hidden = false;
+        workbenchView.dataset.ready = 'false';
+        appShell.inert = true;
+        appShell.setAttribute('aria-hidden', 'true');
+        workbenchOpen.setAttribute('aria-expanded', 'true');
+        if (browserMode() && workbenchUi) {
+          workbenchView.dataset.ready = 'true';
+          workbenchUi.getCloseButton?.()?.focus();
+          return;
+        }
+        workbenchClose.focus();
+        return mountWorkbench();
+      }
+
+      async function bindPreview(sessionId, path) {
+        const pending = pendingBinding;
+        const owner = currentContextToken();
+        if (!pending || pending.sessionId !== sessionId || pending.page !== currentSource
+          || currentSource.url !== path || previewPaused || document.hidden) return false;
+        const ok = await browserWorkbench.bindSource(pending, pending.page);
+        if (!ok || pendingBinding !== pending || currentSource !== pending.page || !tokenMatchesCurrent(owner)) return false;
+        context = { ...context, sessionId };
+        pendingBinding = null;
+        await workbenchUi?.update?.(makeWorkbenchContext(context));
+        return pendingBinding === null && currentSource === pending.page && tokenMatchesCurrent(owner);
+      }
+
+      async function mountWorkbench() {
+        const request = ++workbenchRequest;
+        const requestContext = currentContextToken();
+        setWorkbenchState('loading', '正在打开设计工作台', '正在准备项目和设计工具…');
+        try {
+          if (browserMode() && (!browserPreviewContext || document.hidden)) return;
+          const module = browserMode() ? await import('../ui/studio.mjs') : await import('../ui/index.mjs');
+          const bridge = window.aicode;
+          if (!studioOverlay && lifecycleSubscribed && typeof bridge?.overlay?.create === 'function'
+            && typeof bridge.overlay.close === 'function' && typeof bridge.invoke === 'function') {
+            const { createStudioOverlay } = await import('../ui/studio-overlay.mjs');
+            studioOverlay ??= createStudioOverlay({
+              bridge, document, makeRequestId,
+              renderPng: (id, signal, size) => renderPreviewImage(id, signal, false, size),
+            });
+          }
+          if (request !== workbenchRequest || workbenchView.hidden || !(await currentContextMatches(requestContext))) return;
+          if (request !== workbenchRequest || workbenchView.hidden || (browserMode() && document.hidden)) return;
+          if (typeof module.previewDimensions === 'function') getPreviewDimensions = module.previewDimensions;
+          const mount = typeof module.mount === 'function' ? module.mount : module.default;
+          if (typeof mount !== 'function') throw new Error('工作台模块没有导出 mount()');
+          workbenchLoadState.hidden = true;
+          workbenchUi = mount(workbenchMount, {
+            title: 'Design Studio',
+            subtitle: '设计工作台',
+            onClose: closeWorkbench,
+            context: makeWorkbenchContext(context),
+            wrap: frameWrap,
+            getFrame: () => frameReady ? frame : null,
+            getRequestId: () => currentRequestId,
+            getFingerprint: () => previewPages.find(page => page.source === currentSource)?.fingerprint || '',
+            select: selectToolPreview,
+            refresh: () => requestPreview('manual-refresh'),
+            refreshReady: () => !previewPaused && !loading && !previewSwitch && (!browserMode() || !!browserPreviewContext),
+            syncDock: () => browserWorkbench?.syncDock?.(),
+            isBindingPending,
+            bind: bindPreview,
+          });
+          if (currentSource) workbenchUi.selectDesignScreen?.(currentSource.id, currentRequestId);
+          workbenchView.dataset.ready = 'true';
+          (workbenchUi.getCloseButton?.() || workbenchMount.querySelector('.ui-home-action'))?.focus();
+        } catch (error) {
+          if (request !== workbenchRequest || workbenchView.hidden || !(await currentContextMatches(requestContext))) return;
+          if (request !== workbenchRequest || workbenchView.hidden) return;
+          setWorkbenchState('error', '设计工作台未能加载', error && error.message ? error.message : '运行环境尚未提供工作台构建资源。');
+        } finally {
+          if (browserMode() && request === workbenchRequest && !workbenchView.hidden && !workbenchUi && workbenchLoadState.dataset.state === 'loading') {
+            showWorkbenchWaiting();
+          }
+        }
+      }
+
+      function setError(title, detail, showPreviewError) {
+        errorTitle.textContent = title || '预览错误';
+        errorDetail.textContent = detail || '请检查路径或宿主桥返回的数据。';
+        errorBanner.dataset.visible = 'true';
+        if (showPreviewError) {
+          errorState.hidden = false;
+          errorStateCopy.textContent = detail || '请检查工作区路径或宿主桥返回的数据。';
+          stageStatus.textContent = '可重试，或在「详情与文件位置」修改路径。';
+          sourceLine.textContent = '未打开页面';
+          sourceKind.textContent = '不可用';
+          targetCaption.textContent = '';
+          frameState.textContent = '未打开';
+          interactionState.textContent = '暂无操作';
+          frame.hidden = true;
+          emptyState.hidden = true;
+        }
+        setStatus('error', '加载失败');
+      }
+
+      function clearError() {
+        errorBanner.dataset.visible = 'false';
+        errorTitle.textContent = '';
+        errorDetail.textContent = '';
+        errorState.hidden = true;
+      }
+
+      function setLoading(value) {
+        loading = value;
+        refreshButton.disabled = value;
+        refreshLabel.textContent = value ? '读取中…' : '刷新预览';
+        if (value) setStatus('loading', '加载中');
+      }
+
+      function updatePathHint(message) {
+        workspaceHint.textContent = message || '输入工作区目录或 HTML 文件路径；未接入安全预览服务前，页面不会执行原始 HTML。';
+      }
+
+      function applyTheme(theme) {
+        selectedTheme = theme === 'light' ? 'light' : 'dark';
+        if (root.dataset.theme === selectedTheme) return;
+        root.dataset.theme = selectedTheme;
+        themeToggle.setAttribute('aria-pressed', String(selectedTheme === 'light'));
+        themeToggle.title = selectedTheme === 'dark' ? '切换为浅色主题' : '切换为深色主题';
+        themeToggle.setAttribute('aria-label', themeToggle.title);
+        themeIcon.innerHTML = selectedTheme === 'dark'
+          ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>'
+          : '<path d="M20.5 14.3A8.5 8.5 0 0 1 9.7 3.5 8.5 8.5 0 1 0 20.5 14.3Z"/>';
+        if (workbenchUi && typeof workbenchUi.update === 'function') {
+          void workbenchUi.update({ theme: selectedTheme }).catch(() => {});
+        }
+      }
+
+      function nowLabel() {
+        return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
+      }
+
+      function makeRequestId() {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+        return `preview-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      }
+
+      function contextIdentity(value) {
+        if (!value || typeof value !== 'object') return null;
+        const workspace = typeof value.workspace === 'string'
+          ? value.workspace
+          : typeof value.path === 'string' ? value.path : '';
+        const contextKey = typeof value.contextKey === 'string' ? value.contextKey : '';
+        if (!workspace && !contextKey) return null;
+        return { workspace, contextKey };
+      }
+
+      function sameContext(left, right) {
+        const leftIdentity = contextIdentity(left);
+        const rightIdentity = contextIdentity(right);
+        if (!leftIdentity || !rightIdentity) return !leftIdentity && !rightIdentity;
+        return leftIdentity.workspace === rightIdentity.workspace
+          && leftIdentity.contextKey === rightIdentity.contextKey;
+      }
+
+      function currentContextToken() {
+        return { revision: contextRevision, identity: contextIdentity(context) };
+      }
+
+      function tokenMatchesCurrent(token) {
+        return !!token && token.revision === contextRevision && sameContext(token.identity, context);
+      }
+
+      async function currentContextMatches(token) {
+        if (previewPaused || !tokenMatchesCurrent(token)) return false;
+        if (!window.aicode || typeof window.aicode.context !== 'function') return true;
+        let latest;
+        try {
+          latest = await window.aicode.context();
+        } catch (_) {
+          return false;
+        }
+        return !previewPaused && tokenMatchesCurrent(token) && sameContext(latest, token.identity) && latest.visible !== false;
+      }
+
+      function onPreviewLoad(event) {
+        if (event.currentTarget !== frame || frame.hidden) return;
+        if (frameReady) {
+          frameState.textContent = '已校验 preview:ready';
+          return;
+        }
+        frameState.textContent = 'iframe 已加载，等待 ready 消息';
+        stageStatus.textContent = 'iframe 已加载，等待沙盒脚本回报';
+      }
+
+      function replacePreviewFrame(srcdoc = null) {
+        if (srcdoc === null && !frame.hasAttribute('srcdoc')) return;
+        const next = frame.cloneNode(false);
+        next.hidden = srcdoc === null;
+        if (srcdoc === null) next.removeAttribute('srcdoc');
+        else {
+          next.srcdoc = srcdoc;
+          next.addEventListener('load', onPreviewLoad);
+        }
+        frame.removeEventListener('load', onPreviewLoad);
+        frame.replaceWith(next);
+        frame = next;
+      }
+
+      function clearPreviewSurface(closeOverlay = true) {
+        if (closeOverlay) studioOverlay?.close();
+        previewSwitch?.cancel();
+        browserWorkbench?.clearSource();
+        releasePreviewSurface();
+        replacePreviewFrame();
+        syncPagePicker();
+      }
+
+      function releasePreviewSurface() {
+        pendingDisplay = null;
+        surfaceRevision += 1;
+        setPicking(false);
+        pickButton.hidden = true;
+        finishFrameWait?.(false);
+        snapshotImage?.remove();
+        snapshotImage = null;
+        frameReady = false;
+      }
+
+      function invalidateContextOperations() {
+        browserPreviewContext = null;
+        browserWorkbench?.previewContextChanged?.(false);
+        lastSavedExport = null;
+        pendingGroup = null;
+        pendingBinding = null;
+        contextRevision += 1;
+        currentRequestId = makeRequestId();
+        trustedPreviewMessages = new WeakSet();
+        trustedPreviewPayloads = new WeakSet();
+        lastTrustedPreviewPayloadJson = '';
+        workbenchRequest += 1;
+        clearPreviewSurface();
+        if (loading) setLoading(false);
+        currentSource = null;
+        currentSafePreview = null;
+        previewPages = [];
+        syncPagePicker();
+        if (workbenchUi && typeof workbenchUi.updateDesignScreens === 'function') workbenchUi.updateDesignScreens([]);
+        emptyState.hidden = false;
+        emptyTitle.textContent = '等待当前工作区';
+        emptyCopy.textContent = '上下文已切换，旧预览已失效；正在校准当前工作区。';
+        sourceKind.textContent = '未连接';
+        sourceUrl.textContent = getWorkspacePath() || '—';
+        sourceLine.textContent = '等待当前工作区';
+        targetCaption.textContent = '等待当前工作区';
+        frameState.textContent = '等待当前上下文';
+        stageStatus.textContent = '上下文已切换，旧预览已失效';
+        bridgeState.textContent = '上下文切换中';
+        clearError();
+        setStatus('idle', '等待预览');
+      }
+
+      function adoptContext(nextContext, alreadyInvalidated) {
+        const changed = !sameContext(context, nextContext);
+        if (!changed) {
+          context = nextContext;
+          return false;
+        }
+        const hadContext = context !== null;
+        const hadOperation = Boolean(currentRequestId) || loading || !workbenchView.hidden;
+        context = nextContext;
+        if (alreadyInvalidated) return true;
+        if (hadContext || hadOperation) invalidateContextOperations();
+        else contextRevision += 1;
+        return true;
+      }
+
+      function subscribeToLifecycle(bridge) {
+        if (lifecycleSubscribed || !bridge || !bridge.events || typeof bridge.events.on !== 'function') return;
+        lifecycleSubscribed = true;
+        try {
+          const stop = bridge.events.on(event => {
+            if (event?.name === 'studio.overlay') return studioOverlay?.receive(event.payload);
+            if (!event || event.name !== 'ui.lifecycle' || !event.payload) return;
+            if (event.payload.reason === 'hidden') return pausePage();
+            if (event.payload.reason === 'resumed' || (previewPaused && event.payload.reason === 'shown')) return resumePage();
+            if (event.payload.reason !== 'contextChanged') return;
+            const expectedContextKey = typeof event.payload.contextKey === 'string'
+              ? event.payload.contextKey : '';
+            lifecycleRevision += 1;
+            invalidateContextOperations();
+            if (previewPaused || event.payload.visible === false) {
+              previewPaused = true;
+              context = null;
+              return;
+            }
+            void loadContext({ expectedContextKey, alreadyInvalidated: true, forceRefresh: true });
+          });
+          lifecycleUnsubscribe = typeof stop === 'function' ? stop : null;
+        } catch (_) {
+          lifecycleSubscribed = false;
+          lifecycleUnsubscribe = null;
+        }
+      }
+
+      function pausePage() {
+        lifecycleRevision += 1;
+        previewSwitch?.cancel();
+        browserWorkbench?.close();
+        previewPaused = true;
+        if (!workbenchView.hidden && !workbenchUi) {
+          reopenWorkbench = true;
+          closeWorkbench();
+        }
+        if (loading) {
+          currentRequestId = makeRequestId();
+          clearPreviewSurface(false);
+          setLoading(false);
+          emptyState.hidden = false;
+          emptyTitle.textContent = '已暂停预览';
+          emptyCopy.textContent = '页面进入后台，未完成的请求已取消。请重新打开或刷新。';
+          setStatus('idle', '等待刷新');
+        } else if (currentSource && !frameReady && !snapshotImage) {
+          clearPreviewSurface(false);
+        }
+      }
+
+      function resumePage() {
+        const revision = ++lifecycleRevision;
+        void loadContext().then(() => {
+          if (revision !== lifecycleRevision || previewPaused) return;
+          if (currentSource && !frameReady && !snapshotImage && !finishFrameWait && errorState.hidden) {
+            selectPreviewScreen(currentSource.id, true);
+          }
+          if (!reopenWorkbench) return;
+          reopenWorkbench = false;
+          void openWorkbench();
+        });
+      }
+
+      function subscribePreviewMessages(listener) {
+        if (typeof listener !== 'function') throw new TypeError('预览消息订阅需要函数回调');
+        previewMessageSubscribers.add(listener);
+        return () => previewMessageSubscribers.delete(listener);
+      }
+
+      function isTrustedPreviewMessage(message) {
+        if (!message || typeof message !== 'object') return false;
+        if (trustedPreviewMessages.has(message)) return true;
+        if (message.requestId !== currentRequestId) return false;
+        const envelope = readEnvelope(message);
+        if (!envelope || envelope.type !== 'element:select') return false;
+        if (trustedPreviewPayloads.has(envelope.payload)) return true;
+        try {
+          return JSON.stringify(envelope.payload) === lastTrustedPreviewPayloadJson;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function publishTrustedPreviewMessage(envelope) {
+        if (!envelope || envelope.type !== 'element:select') return;
+        const message = {
+          channel: CHANNEL,
+          version: VERSION,
+          type: envelope.type,
+          ...(envelope.requestId ? { requestId: envelope.requestId } : {}),
+          payload: envelope.payload,
+        };
+        trustedPreviewMessages.add(message);
+        trustedPreviewPayloads.add(message.payload);
+        lastTrustedPreviewPayloadJson = JSON.stringify(message.payload);
+        if (workbenchUi && typeof workbenchUi.updateDesignSelection === 'function') workbenchUi.updateDesignSelection(message);
+        for (const listener of [...previewMessageSubscribers]) {
+          if (!previewMessageSubscribers.has(listener)) continue;
+          try { listener(message); } catch (_) {}
+        }
+      }
+
+      function postToParent(type, payload, requestId) {
+        if (window.parent === window || !parentOrigin) return false;
+        const message = { channel: CHANNEL, version: VERSION, type, payload };
+        if (requestId) message.requestId = requestId;
+        if (!readEnvelope(message)) return false;
+        window.parent.postMessage(message, parentOrigin);
+        return true;
+      }
+
+      function isPreviewEvent(event, source, origin) {
+        return !!event && event.source === source && event.origin === origin && !!readEnvelope(event.data);
+      }
+
+      function stateMessage(state, detail) {
+        return { state, detail: typeof detail === 'string' ? detail.slice(0, 1024) : '' };
+      }
+
+      function getWorkspacePath() {
+        return pathInput.value.trim();
+      }
+
+      function acceptHostMessage(event) {
+        if (window.parent === window) return;
+        if (!parentOrigin || event.source !== window.parent || event.origin !== parentOrigin) {
+          bridgeState.textContent = '已拒绝：来源或 origin 不匹配';
+          return;
+        }
+        if (!isPreviewEvent(event, window.parent, parentOrigin)) {
+          bridgeState.textContent = '已拒绝：消息 schema 无效';
+          return;
+        }
+        const envelope = readEnvelope(event.data);
+        bridgeState.textContent = '已连接，消息已校验';
+        if (envelope.requestId && currentRequestId && envelope.requestId !== currentRequestId) return;
+        if (envelope.type === 'preview:runtime-error' || envelope.type === 'preview:resource-error') {
+          const message = typeof envelope.payload.message === 'string' ? envelope.payload.message : '宿主桥报告了预览错误。';
+          setError(envelope.type === 'preview:resource-error' ? '预览资源加载失败' : '预览运行时错误', message, false);
+          return;
+        }
+        if (envelope.type === 'preview:state-change') {
+          const state = envelope.payload.state;
+          stageStatus.textContent = envelope.payload.detail || `宿主桥状态：${state}`;
+        }
+      }
+
+      function previewNotice(result) {
+        const skipped = Array.isArray(result.skippedResources) ? result.skippedResources : [];
+        const missing = skipped.find(item => item?.reason === 'not-found' && typeof item.path === 'string' && item.path);
+        if (missing) {
+          const name = missing.path.split('/').pop();
+          return `找不到 ${name.length > 48 ? '…' + name.slice(-47) : name}${skipped.length > 1 ? ' 等文件' : ''}`;
+        }
+        if (skipped.length) return '这页有些文件没能显示';
+        return result.degraded === true ? '这页的部分内容或操作在预览时受限' : '';
+      }
+
+      function previewStatus(page, interactive, count) {
+        const status = interactive ? '已打开页面' : '本机不支持嵌入预览，已显示静态图，不能点选元素。';
+        return [status, count > 1 && `共 ${count} 屏`, page?.mockData && '已应用模拟数据，原文件未修改', page?.notice].filter(Boolean).join(' · ');
+      }
+
+      function previewSource(result, expectedPath) {
+        const source = result && result.source && typeof result.source === 'object' ? result.source : null;
+        if (!result || result.ok !== true || result.status !== 'ready' || result.kind !== 'aicode-preview' || result.sanitized !== true
+          || typeof result.srcdoc !== 'string' || byteLength(result.srcdoc) > MAX_SRCDOC_BYTES
+          || !result.srcdoc.toLowerCase().includes('content-security-policy')
+          || !result.srcdoc.toLowerCase().includes("default-src 'none'")
+          || !result.srcdoc.toLowerCase().includes("connect-src 'none'")
+          || !result.srcdoc.toLowerCase().includes("script-src 'unsafe-inline' data:")
+          || !source || source.kind !== 'file'
+          || typeof source.label !== 'string' || typeof source.url !== 'string' || !source.url
+          || (expectedPath && source.url !== expectedPath)) {
+          const detail = result && result.error && typeof result.error.message === 'string'
+            ? result.error.message
+            : '宿主返回内容未通过安全预览封装校验。';
+          throw new Error(detail);
+        }
+        return source;
+      }
+
+      function previewPage(result, requestId, source) {
+        const label = source.label.slice(0, 4096);
+        const title = (label.split(/[\\/]/).pop() || label).slice(0, 240);
+        const id = `active-preview-${requestId}`;
+        const { states, state, links } = previewTools.previewOptions(result.srcdoc);
+        const srcdoc = state && state !== previewTools.previewRootState(result.srcdoc)
+          ? previewTools.withPreviewState(result.srcdoc, state) : result.srcdoc;
+        return {
+          requestId, source: { id, label, title, url: source.url }, fingerprint: result.fingerprint, notice: previewNotice(result),
+          preview: { kind: 'aicode-preview', sanitized: true, srcdoc }, original: srcdoc,
+          states, state, links, manualState: state, mockData: null,
+        };
+      }
+
+      async function withPreviewSwitch(token, { isCurrent, signal }, run) {
+        const valid = () => !previewPaused && !document.hidden && tokenMatchesCurrent(token)
+          && !signal?.aborted && (!isCurrent || isCurrent());
+        if (!valid() || loading || (currentSource && !frameReady && !snapshotImage && errorState.hidden)) return false;
+        previewSwitch?.cancel();
+        const controller = new AbortController();
+        const onVisibility = () => { if (document.hidden) candidate.cancel(); };
+        const candidate = {
+          signal: controller.signal,
+          current: () => previewSwitch === candidate && valid(),
+          cancel() {
+            if (previewSwitch === candidate) previewSwitch = null;
+            signal?.removeEventListener('abort', candidate.cancel);
+            document.removeEventListener('visibilitychange', onVisibility);
+            candidate.finish?.(false);
+            candidate.frame?.remove();
+            candidate.frame = null;
+            controller.abort();
+          },
+        };
+        previewSwitch = token.candidate = candidate;
+        signal?.addEventListener('abort', candidate.cancel, { once: true });
+        document.addEventListener('visibilitychange', onVisibility);
+        try {
+          return await run(candidate);
+        } finally {
+          candidate.cancel();
+        }
+      }
+
+      async function selectToolPreview(id, isCurrent, signal) {
+        if (pendingBinding) return false;
+        const page = previewPages.find(item => item.source.id === id);
+        if (!page) return false;
+        const token = currentContextToken();
+        return withPreviewSwitch(token, { isCurrent, signal }, async candidate => {
+          if (!await currentContextMatches(token) || !candidate.current() || !previewPages.includes(page)) return false;
+          if (page.source === currentSource && errorState.hidden) return Boolean(frameReady || snapshotImage);
+          return displayPreview(page, token, surfaceRevision);
+        });
+      }
+
+      async function installSafePreview(result, requestId, requestContext, siblings, path) {
+        const { candidate, layout } = requestContext;
+        const current = () => candidate ? candidate.current() : requestId === currentRequestId
+          && !previewPaused && tokenMatchesCurrent(requestContext);
+        if (!current()) return false;
+        const source = previewSource(result, siblings.length || layout || (candidate && /\.html?$/i.test(path)) ? path : '');
+        previewTools ??= await import('../ui/mock-preview.mjs');
+        if (!current()) return false;
+        const first = previewPage(result, requestId, source);
+        const pages = [first];
+        let totalBytes = byteLength(first.preview.srcdoc);
+        for (const sibling of siblings) {
+          if (!(await currentContextMatches(requestContext)) || !current()) return false;
+          if (!candidate) stageStatus.textContent = `正在加载第 ${pages.length + 1} / ${siblings.length + 1} 屏`;
+          const nextId = makeRequestId();
+          const next = await window.aicode.invoke('ui.studio.preview', { path: sibling, requestId: nextId, verifyPath: true });
+          if (!current() || !(await currentContextMatches(requestContext)) || !current()) return false;
+          const page = previewPage(next, nextId, previewSource(next, sibling));
+          totalBytes += byteLength(page.preview.srcdoc);
+          if (totalBytes > 6 * 1024 * 1024) throw new Error('多屏预览合计超过 6 MiB，请减少网页或单独打开。');
+          pages.push(page);
+        }
+        if (layout) {
+          for (const page of pages) page.layout = layout.get(page.source.url);
+          const order = [...layout.keys()];
+          pages.sort((a, b) => order.indexOf(a.source.url) - order.indexOf(b.source.url));
+        }
+        return displayPreview(first, requestContext, surfaceRevision, pages);
+      }
+
+      function mountCandidate(candidate, srcdoc) {
+        const next = frame.cloneNode(false);
+        next.removeAttribute('id');
+        next.inert = true;
+        next.hidden = false;
+        next.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;visibility:hidden;pointer-events:none';
+        next.srcdoc = srcdoc;
+        candidate.frame = next;
+        frame.after(next);
+      }
+
+      function commitPreviewSwitch(candidate, page) {
+        const next = candidate.frame;
+        candidate.frame = null;
+        candidate.cancel();
+        studioOverlay?.close();
+        browserWorkbench?.close();
+        releasePreviewSurface();
+        if (next) {
+          const id = frame.id;
+          frame.removeEventListener('load', onPreviewLoad);
+          frame.remove();
+          frame = next;
+          frame.id = id;
+          frame.inert = false;
+          frame.removeAttribute('style');
+          frame.addEventListener('load', onPreviewLoad);
+        } else replacePreviewFrame();
+        currentRequestId = page.requestId;
+        trustedPreviewMessages = new WeakSet();
+        trustedPreviewPayloads = new WeakSet();
+        lastTrustedPreviewPayloadJson = '';
+        pathInput.value = page.source.url;
+        pathInputDirty = false;
+        pendingGroup = null;
+        bridgeState.textContent = '已连接';
+      }
+
+      async function displayPreview(page, requestContext, revision, pages = null) {
+        const { requestId, source, preview } = page;
+        const { title, label } = source;
+        const { candidate } = requestContext;
+        const current = () => revision === surfaceRevision && (candidate ? candidate.current() : requestId === currentRequestId);
+        const dimensions = pageSize(page);
+        if (!candidate) frameState.textContent = '正在加载预览';
+        const interactive = await new Promise(resolve => {
+          const timer = setTimeout(() => finish(false), 3000);
+          const blocked = event => {
+            if (event.disposition === 'enforce' && event.effectiveDirective === 'frame-src'
+              && (event.target === (candidate ? candidate.frame : frame) || event.blockedURI === 'about:srcdoc')) finish(false);
+          };
+          function finish(ready) {
+            if (candidate) candidate.finish = null;
+            else finishFrameWait = null;
+            clearTimeout(timer);
+            document.removeEventListener('securitypolicyviolation', blocked);
+            resolve(ready);
+          }
+          document.addEventListener('securitypolicyviolation', blocked);
+          if (candidate) {
+            candidate.requestId = requestId;
+            candidate.finish = finish;
+            mountCandidate(candidate, preview.srcdoc);
+          } else {
+            finishFrameWait = finish;
+            replacePreviewFrame(preview.srcdoc);
+          }
+        });
+        if (!current()) return false;
+        let image = null;
+        if (!interactive) {
+          if (candidate) {
+            candidate.frame.remove();
+            candidate.frame = null;
+            dimensions.signal = candidate.signal;
+          } else {
+            replacePreviewFrame();
+            stageStatus.textContent = '嵌入预览不可用，正在生成静态图…';
+          }
+          const { createStaticPreview } = await import('../ui/static-preview.mjs');
+          if (!current()) return false;
+          image = await createStaticPreview(document, preview.srcdoc, dimensions);
+          if (!current()) return false;
+          if (!image?.naturalWidth || !image.naturalHeight) throw new Error('无法显示此页面的静态预览，请重试。');
+        }
+        if (!(await currentContextMatches(requestContext)) || !current()) return false;
+        if (candidate) commitPreviewSwitch(candidate, page);
+        if (image) {
+          snapshotImage = image;
+          image.className = 'preview-snapshot';
+          image.alt = `${title} 静态预览`;
+          frame.after(image);
+        }
+        frameReady = interactive;
+        pickButton.hidden = !interactive;
+        sourceKind.textContent = interactive ? '安全 HTML' : '静态预览';
+        sourceUrl.textContent = source.url;
+        sourceLine.textContent = label;
+        targetCaption.textContent = page.notice || '预览已就绪';
+        lastRefresh.textContent = nowLabel();
+        emptyState.hidden = true;
+        clearError();
+        frameState.textContent = interactive ? '预览已确认' : '静态图';
+        interactionState.textContent = interactive ? '可选择元素' : '仅查看';
+        stageStatus.textContent = previewStatus(page, interactive, pages?.length ?? previewPages.length);
+        setStatus('ready', interactive ? '安全预览就绪' : '静态预览就绪');
+        if (pages || candidate) {
+          if (pages) {
+            previewPages = pages;
+            pendingBinding = requestContext.binding ? { ...requestContext.binding, page: source } : null;
+            pageHistory.length = 0;
+          }
+          currentSource = source;
+          currentSafePreview = preview;
+          if (pages) workbenchUi?.updateDesignScreens?.(designScreens(), requestId);
+          workbenchUi?.selectDesignScreen?.(source.id, requestId);
+          browserWorkbench?.updateSource();
+        }
+        workbenchUi?.syncPreview?.();
+        syncPagePicker();
+        return true;
+      }
+
+      function acceptFrameMessage(event) {
+        if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+        const envelope = readEnvelope(event.data);
+        if (!envelope) {
+          frameState.textContent = '已拒绝：iframe 消息 schema 无效';
+          return;
+        }
+        if (!currentRequestId || envelope.requestId !== currentRequestId) return;
+        if (envelope.type === 'preview:ready') {
+          if (!frame.hidden) finishFrameWait?.(true);
+          return;
+        }
+        if (!frameReady) {
+          if (envelope.type === 'preview:runtime-error') finishFrameWait?.(false);
+          return;
+        }
+        if (envelope.type === 'element:hover') {
+          const target = envelope.payload.element && envelope.payload.element.selector ? envelope.payload.element.selector : '元素';
+          interactionState.textContent = `悬停：${target.slice(0, 80)}`;
+          return;
+        }
+        if (envelope.type === 'element:select') {
+          interactionState.textContent = `已选择：${envelope.payload.element.selector.slice(0, 80)}`;
+          if (picking && workbenchView.hidden) {
+            setPicking(false);
+            void openWorkbench().then(() => {
+              if (!workbenchUi || !frameReady || currentRequestId !== envelope.requestId) return;
+              publishTrustedPreviewMessage(envelope);
+              void workbenchUi.navigate('element-edit');
+            });
+          } else if (frameReady) publishTrustedPreviewMessage(envelope);
+          return;
+        }
+        if (envelope.type === 'region:select') {
+          interactionState.textContent = `已选择区域：${envelope.payload.elements.length} 个元素`;
+          return;
+        }
+        if (envelope.type === 'text-edit-request') {
+          interactionState.textContent = `文字编辑请求：${envelope.payload.element.selector.slice(0, 72)}`;
+          return;
+        }
+        if (envelope.type === 'preview:navigate') {
+          if (workbenchView.hidden && !picking) {
+            const page = previewPages.find(item => item.source === currentSource);
+            if (!page || !followPageLink(page, envelope.payload.url)) stageStatus.textContent = '请在项目中一起打开链接指向的页面。';
+          }
+          return;
+        }
+        if (envelope.type === 'preview:runtime-error' || envelope.type === 'preview:resource-error') {
+          const message = envelope.payload.message || '沙盒页面报告了错误。';
+          frameState.textContent = envelope.type === 'preview:resource-error' ? '资源错误' : '运行时错误';
+          setError(envelope.type === 'preview:resource-error' ? '预览资源加载失败' : '预览运行时错误', message, false);
+          return;
+        }
+        if (envelope.type === 'preview:state-change') {
+          stageStatus.textContent = envelope.payload.detail || `沙盒状态：${envelope.payload.state}`;
+        }
+      }
+
+      function acceptMessage(event) {
+        if (event.source === frame.contentWindow) acceptFrameMessage(event);
+        else if (event.source === window.parent) acceptHostMessage(event);
+        else if (previewSwitch?.frame && event.source === previewSwitch.frame.contentWindow && event.origin === 'null') {
+          const candidate = previewSwitch;
+          if (!candidate.current()) return candidate.cancel();
+          const envelope = readEnvelope(event.data);
+          if (envelope?.requestId !== candidate.requestId) return;
+          if (envelope.type === 'preview:ready') candidate.finish?.(true);
+          if (envelope.type === 'preview:runtime-error') candidate.finish?.(false);
+        }
+      }
+
+      async function requestPreview(reason, siblings = [], options = {}) {
+        if (previewPaused) return false;
+        const force = reason === 'project-open';
+        if (loading && !force) return false;
+        const binding = force && options.binding;
+        if (pendingBinding && !binding) return false;
+        const path = force ? options.path.trim() : getWorkspacePath();
+        const requestContext = currentContextToken();
+        if (binding) requestContext.binding = binding;
+        const refresh = reason === 'manual-refresh' || reason === 'retry';
+        if (refresh && currentSource?.url === path) {
+          rememberCanvas();
+          requestContext.layout = new Map(previewPages.map(page => [page.source.url, page.layout]));
+        } else if (refresh && pendingGroup?.path === path) {
+          requestContext.layout = pendingGroup.layout;
+        }
+        const refreshGroup = Boolean(requestContext.layout);
+        if (refreshGroup) siblings = [...requestContext.layout.keys()].filter(file => file !== path);
+        const directory = path.slice(0, path.lastIndexOf('/') + 1);
+        if (!Array.isArray(siblings) || siblings.length > 11 || new Set(siblings).size !== siblings.length
+          || siblings.some(file => (!force && !refreshGroup) || typeof file !== 'string' || file === path || !directory || !file.startsWith(directory)
+            || !/^[^./\\][^/\\]*\.html?$/iu.test(file.slice(directory.length)))) {
+          throw new Error('请只选择同一目录里的网页，最多 12 屏。');
+        }
+        const requestId = makeRequestId();
+        if ((force && (binding || options.isCurrent || options.signal))
+          || ((force || (browserMode() && refreshGroup)) && currentSafePreview && (frameReady || snapshotImage))) {
+          return withPreviewSwitch(requestContext, options, async candidate => {
+            const result = await window.aicode.invoke('ui.studio.preview', { path, requestId, verifyPath: true });
+            if (!candidate.current() || !await currentContextMatches(requestContext) || !candidate.current()) return false;
+            return installSafePreview(result, requestId, requestContext, siblings, path);
+          });
+        }
+        previewSwitch?.cancel();
+        if (force) {
+          if (loading) setLoading(false);
+          pathInput.value = path;
+          pathInputDirty = false;
+        }
+        pendingGroup = siblings.length || refreshGroup ? {
+          path, layout: requestContext.layout ?? new Map([path, ...siblings].map(file => [file, undefined])),
+        } : null;
+        currentRequestId = requestId;
+        trustedPreviewMessages = new WeakSet();
+        trustedPreviewPayloads = new WeakSet();
+        lastTrustedPreviewPayloadJson = '';
+        currentSource = null;
+        currentSafePreview = null;
+        previewPages = [];
+        if (workbenchUi && typeof workbenchUi.updateDesignScreens === 'function') workbenchUi.updateDesignScreens([]);
+        clearPreviewSurface();
+        lastRefresh.textContent = nowLabel();
+        clearError();
+        emptyState.hidden = true;
+        sourceKind.textContent = path ? '正在打包' : '未连接';
+        sourceUrl.textContent = path || '—';
+        sourceLine.textContent = path ? '安全预览打包中' : '尚未收到安全预览';
+        targetCaption.textContent = path ? '路径由宿主检查并安全打包' : '等待工作区路径';
+        stageStatus.textContent = path ? '正在检查工作区路径并打包安全预览' : '请输入当前工作区 HTML 文件或目录';
+        bridgeState.textContent = '请求中';
+        setLoading(Boolean(path));
+        postToParent('preview:state-change', stateMessage('refresh-requested', `${reason}:${path || 'current-workspace'}`), requestId);
+        if (!path) {
+          emptyState.hidden = false;
+          emptyTitle.textContent = '准备预览你的工作区';
+          emptyCopy.textContent = '输入 HTML 文件或目录路径；原始内容只会经过宿主安全封装。';
+          setStatus('idle', '等待预览');
+          return;
+        }
+        if (!window.aicode || typeof window.aicode.invoke !== 'function') {
+          setError('安全预览服务不可用', '当前页面没有可调用的 AiCode handler；工作区 HTML 不会直接执行。', true);
+          bridgeState.textContent = 'handler 未注入，已阻止原始 HTML';
+          setLoading(false);
+          return;
+        }
+        try {
+          const verifyPath = force || reason === 'manual-refresh' || reason === 'retry';
+          const result = await window.aicode.invoke('ui.studio.preview', { path, requestId, verifyPath });
+          if (requestId !== currentRequestId || !(await currentContextMatches(requestContext))) {
+            throw new Error('项目预览请求已失效，未打开旧结果。');
+          }
+          if (!verifyPath && result?.error?.code === 'symlink-metadata-unavailable') {
+            emptyState.hidden = false;
+            emptyTitle.textContent = '选择要预览的文件';
+            emptyCopy.textContent = '请打开项目，或点击“刷新预览”以检查路径并加载网页。';
+            stageStatus.textContent = '等待手动打开';
+            bridgeState.textContent = '已连接';
+            setStatus('idle', '等待预览');
+            return false;
+          }
+          if (!await installSafePreview(result, requestId, requestContext, siblings, path) || requestId !== currentRequestId) throw new Error('预览请求已失效，请重新打开。');
+          pendingGroup = null;
+          bridgeState.textContent = '已连接';
+        } catch (error) {
+          const current = requestId === currentRequestId && await currentContextMatches(requestContext);
+          if (requestId === currentRequestId) {
+            clearPreviewSurface();
+            currentSource = null;
+            currentSafePreview = null;
+            previewPages = [];
+            setError('预览失败', current ? error?.message || '无法显示此页面，请重试。' : '当前工作区已变化，请重新打开。', true);
+            bridgeState.textContent = '预览未完成';
+          }
+          if (force) throw (current && error instanceof Error ? error : new Error('项目预览请求已失效，请重试。'));
+          return false;
+        } finally {
+          if (requestId === currentRequestId) setLoading(false);
+        }
+        return true;
+      }
+
+      async function loadContext({ expectedContextKey = '', alreadyInvalidated = false, forceRefresh = false } = {}) {
+        if (!window.aicode || typeof window.aicode.context !== 'function') {
+          bridgeState.textContent = '未连接 AiCode';
+          updatePathHint('页面未能连接 AiCode，创建和打开项目暂不可用。请关闭页面，在 AiCode 中重新打开；若仍失败，请检查插件是否已启用。');
+          return;
+        }
+        subscribeToLifecycle(window.aicode);
+        browserPreviewContext = null;
+        const revision = contextRevision;
+        const lifecycle = lifecycleRevision;
+        try {
+          const nextContext = await window.aicode.context();
+          if (revision !== contextRevision || lifecycle !== lifecycleRevision) return;
+          if (!nextContext || nextContext.visible === false || (previewPaused && (!nextContext.workspace || !nextContext.contextKey))) {
+            previewPaused = true;
+            return;
+          }
+          const nextIdentity = contextIdentity(nextContext);
+          if (expectedContextKey && (!nextIdentity || nextIdentity.contextKey !== expectedContextKey)) return;
+          previewPaused = false;
+          const previousSessionId = context?.sessionId;
+          const changed = adoptContext(nextContext, alreadyInvalidated);
+          const adoptedRevision = contextRevision;
+          const workspace = nextContext && (nextContext.workspace || nextContext.path);
+          const sessionChanged = previousSessionId !== nextContext?.sessionId;
+          if ((changed || sessionChanged) && workbenchUi && typeof workbenchUi.update === 'function') {
+            await workbenchUi.update(makeWorkbenchContext(nextContext));
+          }
+          if (lifecycle !== lifecycleRevision || adoptedRevision !== contextRevision) return;
+          if (changed || forceRefresh || !pathInput.value) {
+            if (workspace && !pathInputDirty) pathInput.value = workspace;
+          }
+          if (nextContext && (nextContext.theme === 'light' || nextContext.theme === 'dark')) applyTheme(nextContext.theme);
+          bridgeState.textContent = '宿主桥已注入';
+          const backBridge = typeof window.aicode.ui?.onBack === 'function' ? window.aicode.ui : browserBridge();
+          if (!backHandlerRegistered && typeof backBridge?.onBack === 'function') {
+            backHandlerRegistered = true;
+            try {
+              const stop = await backBridge.onBack(handleBack);
+              backUnsubscribe = typeof stop === 'function' ? stop : null;
+            } catch (error) {
+              backHandlerRegistered = false;
+              throw error;
+            }
+          }
+          if (adoptedRevision !== contextRevision || lifecycle !== lifecycleRevision || previewPaused) return;
+          if (browserMode()) {
+            if (workspace && nextIdentity?.contextKey) {
+              browserPreviewContext = currentContextToken();
+              workspaceHint.textContent = defaultWorkspaceHint;
+              if (!document.hidden && !workbenchView.hidden && !workbenchUi && workbenchLoadState.dataset.state !== 'error') {
+                void mountWorkbench();
+              }
+            }
+            return;
+          }
+          if (workspace && !pathInputDirty && (changed || forceRefresh)) {
+            void requestPreview(forceRefresh ? 'context-changed' : 'context-ready');
+          }
+        } catch (error) {
+          if (revision !== contextRevision || lifecycle !== lifecycleRevision) return;
+          bridgeState.textContent = '宿主桥上下文失败';
+          updatePathHint(`无法读取宿主上下文：${error && error.message ? error.message : '未知错误'}`);
+        } finally {
+          if (lifecycle === lifecycleRevision && browserMode()) {
+            browserPreviewContext ??= false;
+            browserWorkbench?.previewContextChanged?.(browserPreviewContext);
+          }
+        }
+      }
+
+      function handleBack() {
+        if (browserWorkbench?.close()) return true;
+        if (workbenchView.hidden) {
+          if (picking) setPicking(false);
+          else if (!backToLinkedPage()) {
+            if (!browserMode()) return false;
+            void openWorkbench();
+          }
+          return true;
+        }
+        if (workbenchUi?.handleBack?.()) return true;
+        if (browserMode()) return false;
+        closeWorkbench();
+        return true;
+      }
+
+      function trackKeyboard() {
+        const viewport = window.visualViewport;
+        const keyboard = window.navigator?.virtualKeyboard;
+        let restingHeight = window.innerHeight;
+        let pending = false;
+        const update = () => {
+          if (pending) return;
+          pending = true;
+          window.requestAnimationFrame(() => {
+            pending = false;
+            const field = document.activeElement;
+            const editing = field?.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, [contenteditable=true]');
+            const top = Math.max(0, viewport?.offsetTop || 0);
+            const height = viewport?.height || window.innerHeight;
+            const bounds = keyboard?.boundingRect;
+            const keyboardTop = bounds?.height > 0 ? bounds.top : Infinity;
+            const bottom = Math.min(window.innerHeight, top + height, keyboardTop);
+            const visible = Math.floor(bottom - top);
+            const chat = editing && field.matches('.ds-chat textarea');
+            const touch = window.matchMedia?.('(pointer: coarse)').matches;
+            if (!editing && !bounds?.height) restingHeight = window.innerHeight;
+            const reduction = (touch ? Math.max(restingHeight, window.innerHeight) : window.innerHeight) - visible;
+            const covered = chat ? reduction > 1 : window.innerHeight - height > 100;
+            const open = editing && !workbenchView.hidden && covered && visible > 0 && Math.abs((viewport?.scale || 1) - 1) < 0.01;
+            workbenchView.dataset.keyboard = open ? 'open' : 'closed';
+            workbenchView.dataset.chatKeyboard = open && chat ? 'open' : 'closed';
+            if (!open) return;
+            workbenchView.style.setProperty('--visible-top', `${top}px`);
+            workbenchView.style.setProperty('--visible-height', `${visible}px`);
+            if (chat) {
+              // 部分触屏 WebView 缩小窗口时没有计入输入法候选栏。
+              const reserve = touch && !bounds?.height
+                ? Math.min(84, Math.floor(reduction / 3), Math.max(0, visible - 160)) : 0;
+              workbenchView.style.setProperty('--chat-reserve', `${reserve}px`);
+              return;
+            }
+            const rect = field.getBoundingClientRect();
+            if (rect.bottom > bottom - 12 || rect.top < top + 52) {
+              field.scrollIntoView({ block: 'center', inline: 'nearest' });
+            }
+          });
+        };
+        viewport?.addEventListener('resize', update);
+        viewport?.addEventListener('scroll', update);
+        keyboard?.addEventListener('geometrychange', update);
+        window.addEventListener('resize', update);
+        document.addEventListener('focusin', update);
+        document.addEventListener('focusout', update);
+      }
+
+      function attachEvents() {
+        if (browserMode()) {
+          const updateWaiting = () => {
+            if (!workbenchUi && (!workbenchView.hidden || reopenWorkbench) && workbenchLoadState.dataset.state === 'waiting') showWorkbenchWaiting();
+          };
+          window.addEventListener('studio:state', updateWaiting);
+          document.addEventListener('visibilitychange', updateWaiting);
+        }
+        document.getElementById('state-picker').addEventListener('change', event => {
+          if (selectPreviewState(activePreviewScreenId(), event.target.value)) return;
+          syncPagePicker();
+          stageStatus.textContent = '无法切换页面状态，请重试。';
+        });
+        document.getElementById('link-picker').addEventListener('change', event => {
+          const url = event.target.value;
+          event.target.value = '';
+          const page = previewPages.find(item => item.source === currentSource);
+          if (!followPageLink(page, url)) stageStatus.textContent = '请在项目中一起打开链接指向的页面。';
+        });
+        trackKeyboard();
+        window.addEventListener('message', acceptMessage);
+        pickButton.addEventListener('click', () => { if (frameReady && !loading) setPicking(!picking); });
+        document.getElementById('page-picker').addEventListener('change', event => {
+          if (selectPreviewScreen(event.target.value)) pageHistory.length = 0;
+          else syncPagePicker();
+        });
+        workspaceForm.addEventListener('submit', event => {
+          event.preventDefault();
+          requestPreview('manual-refresh');
+        });
+        pathInput.addEventListener('input', () => {
+          pathInputDirty = true;
+          previewSwitch?.cancel();
+          pendingGroup = null;
+          if (!loading) return;
+          currentRequestId = makeRequestId();
+          trustedPreviewMessages = new WeakSet();
+          trustedPreviewPayloads = new WeakSet();
+          lastTrustedPreviewPayloadJson = '';
+          currentSource = null;
+          currentSafePreview = null;
+          previewPages = [];
+          clearPreviewSurface();
+          setLoading(false);
+          if (workbenchUi && typeof workbenchUi.updateDesignScreens === 'function') workbenchUi.updateDesignScreens([]);
+          emptyState.hidden = false;
+          emptyTitle.textContent = '路径已修改';
+          emptyCopy.textContent = '旧预览请求已取消；提交新路径并刷新以加载对应内容。';
+          sourceKind.textContent = '未连接';
+          sourceUrl.textContent = '—';
+          sourceLine.textContent = '等待新路径预览';
+          targetCaption.textContent = '请刷新以加载新路径';
+          stageStatus.textContent = '路径已修改，旧预览请求已失效';
+          setStatus('idle', '等待刷新');
+          clearError();
+        });
+        clearPathButton.addEventListener('click', () => {
+          pathInputDirty = true;
+          pathInput.value = '';
+          pendingGroup = null;
+          pathInput.focus();
+          currentRequestId = makeRequestId();
+          trustedPreviewMessages = new WeakSet();
+          lastTrustedPreviewPayloadJson = '';
+          currentSource = null;
+          currentSafePreview = null;
+          previewPages = [];
+          if (workbenchUi && typeof workbenchUi.updateDesignScreens === 'function') workbenchUi.updateDesignScreens([]);
+          clearPreviewSurface();
+          setLoading(false);
+          emptyState.hidden = false;
+          emptyTitle.textContent = '准备预览你的工作区';
+          emptyCopy.textContent = '输入路径并点击“刷新预览”，或等待宿主桥推送当前 HTML。';
+          sourceKind.textContent = '未连接';
+          sourceUrl.textContent = '—';
+          sourceLine.textContent = '尚未收到 srcdoc';
+          targetCaption.textContent = '等待宿主桥提供预览';
+          stageStatus.textContent = '尚未加载工作区内容';
+          setStatus('idle', '等待预览');
+          clearError();
+        });
+        retryButton.addEventListener('click', () => requestPreview('retry'));
+        themeToggle.addEventListener('click', () => applyTheme(selectedTheme === 'dark' ? 'light' : 'dark'));
+        workbenchOpen.addEventListener('click', () => {
+          if (picking) setPicking(false);
+          void openWorkbench();
+        });
+        workbenchClose.addEventListener('click', closeWorkbench);
+        workbenchView.addEventListener('click', event => {
+          if (event.target === workbenchView) closeWorkbench();
+        });
+        document.addEventListener('keydown', event => {
+          if (event.key !== 'Escape' || (workbenchView.hidden && !browserMode()) || !handleBack()) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }, true);
+        document.querySelectorAll('.mode-button').forEach(button => {
+          button.addEventListener('click', () => {
+            document.querySelectorAll('.mode-button').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+            frameWrap.dataset.mode = button.dataset.mode === 'phone' ? 'phone' : 'web';
+            postToParent('preview:state-change', stateMessage('frame-mode-changed', frameWrap.dataset.mode), currentRequestId);
+          });
+        });
+        document.addEventListener('aicode:theme', event => {
+          const theme = event && event.detail && event.detail.theme;
+          if (theme === 'light' || theme === 'dark') applyTheme(theme);
+        });
+        window.addEventListener('pageshow', event => {
+          if (event.persisted && previewPaused) resumePage();
+        });
+        window.addEventListener('pagehide', event => {
+          if (event.persisted) return pausePage();
+          previewPaused = true;
+          lifecycleRevision += 1;
+          currentRequestId = makeRequestId();
+          browserWorkbench?.destroy();
+          browserWorkbench = null;
+          clearPreviewSurface();
+          workbenchRequest += 1;
+          if (workbenchUi) workbenchUi.dispose();
+          workbenchUi = null;
+          if (typeof lifecycleUnsubscribe === 'function') lifecycleUnsubscribe();
+          lifecycleSubscribed = false;
+          lifecycleUnsubscribe = null;
+          if (typeof backUnsubscribe === 'function') backUnsubscribe();
+          backHandlerRegistered = false;
+          backUnsubscribe = null;
+        });
+      }
+
+      applyTheme('dark');
+      attachEvents();
+      void loadContext().then(async () => {
+        if (browserMode()) {
+          try { await setupBrowserWorkbench(); }
+          catch { setError('浏览器工作台加载失败', '请从 AiCode 重新打开工作台。', false); }
+        }
+        if (!workbenchView.hidden) return;
+        if (previewPaused) { reopenWorkbench = true; return; }
+        void openWorkbench();
+      });
+      if (!pathInput.value) setStatus('idle', '等待预览');
+    })();
+  </script>
+</body>
+</html>

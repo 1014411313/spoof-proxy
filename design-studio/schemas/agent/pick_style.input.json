@@ -1,0 +1,43 @@
+{
+  "type": "object",
+  "properties": {
+    "subject": {
+      "type": "string",
+      "description": "设计题材，优先使用用户原话。 / Design subject, preferably in the user’s own words.",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "kind": {
+      "type": "string",
+      "description": "设计载体类型。 / Design carrier kind.",
+      "enum": [
+        "web",
+        "app",
+        "miniprogram",
+        "tablet",
+        "desktop",
+        "embedded",
+        "poster",
+        "slides",
+        "email",
+        "resume",
+        "document",
+        "bigscreen",
+        "diagram",
+        "framed",
+        "plugin"
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "description": "建议方向数量，范围 1–3，默认 1。 / Number of suggested directions, from 1 to 3; defaults to 1.",
+      "minimum": 1,
+      "maximum": 3,
+      "default": 1
+    }
+  },
+  "required": [
+    "subject"
+  ],
+  "additionalProperties": false
+}

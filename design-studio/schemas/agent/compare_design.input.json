@@ -1,0 +1,48 @@
+{
+  "type": "object",
+  "properties": {
+    "url": {
+      "type": "string",
+      "description": "待比对实现须为当前工作区内的本机绝对路径，指向 HTML 文件或含 index.html/index.htm 的目录。不接受网址、开发服务器或截图文件。 / Absolute local path in the current workspace to the implementation’s HTML file or a directory containing index.html or index.htm. URLs, development servers and screenshot files are not supported.",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "screen": {
+      "type": "string",
+      "description": "已载入参考屏的唯一名称、ID 或相对路径，可附 ?state=状态名。默认当前屏，若不可用则取首个可用屏。 / Unique name, ID or relative path of a loaded reference screen, optionally with ?state=name. Defaults to the current screen or the first available one.",
+      "maxLength": 4096
+    },
+    "state": {
+      "type": "string",
+      "description": "仅选择参考屏已声明的静态状态，不改变待比对实现。不可与 screen 中的 ?state= 同时使用。 / Selects a declared static state of the reference screen only, not the implementation. Do not combine with ?state= in screen.",
+      "maxLength": 32,
+      "pattern": "^[A-Za-z0-9_-]{1,32}$"
+    },
+    "size": {
+      "type": "string",
+      "description": "两侧共用的视口尺寸，如 375x667 或仅宽度 375。未指定的尺寸沿用参考屏。每边 64–4096 像素，总计最多 4194304 像素。 / Shared viewport size, e.g. 375x667 or width 375. Missing dimensions use the reference screen’s size. Each side must be 64–4096 px, with at most 4,194,304 pixels total.",
+      "pattern": "^\\d{2,5}(?:x\\d{2,5})?$",
+      "maxLength": 11
+    },
+    "at": {
+      "type": "string",
+      "description": "省略或填 top。仅比对页面顶部的静态视口，不支持 bottom。 / Omit or use top. Only the static viewport at the top of the page is compared; bottom is unsupported.",
+      "enum": [
+        "top",
+        "bottom"
+      ]
+    },
+    "dark": {
+      "type": "boolean",
+      "description": "省略或填 false。静态预览不支持模拟深色模式，true 会被拒绝。 / Omit or set to false. Static preview cannot emulate dark mode and rejects true."
+    },
+    "whole": {
+      "type": "boolean",
+      "description": "兼容字段，值不生效。始终逐像素比对顶部完整视口，不裁切画框内容槽位，也不比对整页。 / Ignored compatibility flag. Always compares the entire top viewport pixel by pixel, not a frame’s content slot or the full page."
+    }
+  },
+  "required": [
+    "url"
+  ],
+  "additionalProperties": false
+}

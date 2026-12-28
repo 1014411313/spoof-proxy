@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "dir": {
+      "type": "string",
+      "description": "当前工作区内含 frame.json 和所引用 HTML、CSS 文件的本机目录绝对路径。用户在手机上确认后仅导入画框元数据，不导入页面、样式或图片。 / Absolute local path to a directory in the current workspace containing frame.json and its referenced HTML and CSS files. Only frame metadata is imported after user confirmation on the phone, not pages, styles or images.",
+      "minLength": 1,
+      "maxLength": 4096
+    }
+  },
+  "required": [
+    "dir"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,40 @@
+{
+  "type": "object",
+  "properties": {
+    "screens": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 4096
+      },
+      "description": "已载入屏幕的唯一名称、ID 或相对路径，可附 ?state=状态名 选择已声明的静态状态。省略时检查前 60 个可用的安全 HTML 快照，不执行页面脚本。 / Unique names, IDs or relative paths of loaded screens. Append ?state=name for a declared static state. Defaults to the first 60 available sanitized HTML snapshots. Page scripts do not run.",
+      "maxItems": 60
+    },
+    "sizes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^\\d{2,5}x\\d{2,5}$",
+        "maxLength": 11
+      },
+      "description": "最多 4 种静态布局测量尺寸，格式为宽x高（每边 64–8000 像素）。默认用各屏原尺寸，未测视口不算通过。 / Up to 4 static layout viewport sizes in WxH format (64–8000 px per side). Defaults to each screen’s size. Unmeasured viewports do not count as passes.",
+      "maxItems": 4
+    },
+    "dark": {
+      "type": "boolean",
+      "description": "省略或填 false。静态预览不支持模拟深色模式，true 会被拒绝。 / Omit or set to false. Static preview cannot emulate dark mode and rejects true."
+    },
+    "click": {
+      "type": "string",
+      "description": "请省略。静态预览不执行点击，提供此字段会被拒绝。 / Omit this field. Static preview cannot perform clicks and rejects this field.",
+      "maxLength": 1024
+    },
+    "images": {
+      "type": "boolean",
+      "description": "默认 true。对严重布局问题尝试附上最多 2 张完整静态视口 PNG，不裁切元素。填 false 则不附图。 / Defaults to true. Attempts to attach up to 2 full static viewport PNGs for severe layout issues, not element crops. Set to false to omit images.",
+      "default": true
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

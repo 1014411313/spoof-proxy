@@ -1,0 +1,546 @@
+{
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "tool": {
+      "type": "string",
+      "const": "read_design_changes"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "invalid-input",
+        "forbidden",
+        "unavailable",
+        "failed"
+      ]
+    },
+    "service": {
+      "type": "string"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "receipt": {
+          "type": "string",
+          "description": "读取回执标识。 / Read receipt identifier."
+        },
+        "designId": {
+          "type": "string",
+          "description": "设计标识。 / Design identifier."
+        },
+        "targetKey": {
+          "type": "string",
+          "description": "设计范围标识。 / Design-scope key."
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "kind": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "pageKeys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "expectedHashes": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "settings": {
+                "type": "boolean"
+              },
+              "settingsFiles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "scope": {
+                "type": "string"
+              },
+              "root": {
+                "type": "string"
+              },
+              "at": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "seq",
+              "kind",
+              "label",
+              "pageKeys",
+              "files",
+              "expectedHashes",
+              "settings",
+              "settingsFiles",
+              "scope",
+              "root",
+              "at"
+            ],
+            "additionalProperties": true
+          },
+          "description": "手改事件摘要。 / User edit event summaries.",
+          "maxItems": 10
+        },
+        "more": {
+          "type": "boolean",
+          "description": "是否还有后续变更。 / Whether more changes remain."
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "binary": {
+                    "const": true
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": "string"
+                  },
+                  "exists": {
+                    "const": true
+                  },
+                  "hash": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "binary",
+                  "path",
+                  "bytes",
+                  "sha256",
+                  "exists",
+                  "hash"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "exists": {
+                    "type": "boolean"
+                  },
+                  "hash": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text",
+                  "exists"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "summary": {
+                    "type": "string"
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "exists": {
+                    "const": true
+                  },
+                  "hash": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "summary",
+                  "bytes",
+                  "exists",
+                  "hash"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "unavailable": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "unavailable"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "description": "变更文件信息。 / Changed file information."
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "页面设置。 / Page settings."
+        },
+        "screens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "设计包含的屏名。 / Screen names in the design."
+        },
+        "display": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "显示设置。 / Display settings."
+        }
+      },
+      "required": [
+        "entries",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "ok",
+    "tool",
+    "status"
+  ],
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "tool": {
+          "type": "string",
+          "const": "read_design_changes"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "service": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "receipt": {
+              "type": "string",
+              "description": "读取回执标识。 / Read receipt identifier."
+            },
+            "designId": {
+              "type": "string",
+              "description": "设计标识。 / Design identifier."
+            },
+            "targetKey": {
+              "type": "string",
+              "description": "设计范围标识。 / Design-scope key."
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "seq": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "pageKeys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "expectedHashes": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "settings": {
+                    "type": "boolean"
+                  },
+                  "settingsFiles": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "scope": {
+                    "type": "string"
+                  },
+                  "root": {
+                    "type": "string"
+                  },
+                  "at": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "seq",
+                  "kind",
+                  "label",
+                  "pageKeys",
+                  "files",
+                  "expectedHashes",
+                  "settings",
+                  "settingsFiles",
+                  "scope",
+                  "root",
+                  "at"
+                ],
+                "additionalProperties": true
+              },
+              "description": "手改事件摘要。 / User edit event summaries.",
+              "maxItems": 10
+            },
+            "more": {
+              "type": "boolean",
+              "description": "是否还有后续变更。 / Whether more changes remain."
+            },
+            "files": {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "binary": {
+                        "const": true
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "sha256": {
+                        "type": "string"
+                      },
+                      "exists": {
+                        "const": true
+                      },
+                      "hash": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "binary",
+                      "path",
+                      "bytes",
+                      "sha256",
+                      "exists",
+                      "hash"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "exists": {
+                        "type": "boolean"
+                      },
+                      "hash": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "exists"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "summary": {
+                        "type": "string"
+                      },
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "exists": {
+                        "const": true
+                      },
+                      "hash": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "summary",
+                      "bytes",
+                      "exists",
+                      "hash"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "unavailable": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "unavailable"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "description": "变更文件信息。 / Changed file information."
+            },
+            "settings": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "页面设置。 / Page settings."
+            },
+            "screens": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "设计包含的屏名。 / Screen names in the design."
+            },
+            "display": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "显示设置。 / Display settings."
+            }
+          },
+          "required": [
+            "entries",
+            "more"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "tool",
+        "status",
+        "service"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "tool": {
+          "type": "string",
+          "const": "read_design_changes"
+        },
+        "status": {
+          "enum": [
+            "invalid-input",
+            "forbidden",
+            "unavailable",
+            "failed"
+          ]
+        },
+        "service": {
+          "type": "string"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "tool",
+        "status",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "additionalProperties": false
+}

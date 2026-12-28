@@ -1,0 +1,180 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "mi.design-studio",
+  "name": {
+    "default": "Design Studio",
+    "zh-CN": "设计工作台"
+  },
+  "version": "1.0.7",
+  "publisher": "mi",
+  "repository": "https://github.com/1014411313/spoof-proxy",
+  "description": {
+    "default": "Create designs in your AiCode chat, open HTML screens, review and export designs on your phone.",
+    "zh-CN": "在 AiCode 内置浏览器打开手机设计工作台，试用本地网页、点选编辑、对照聊天并导出副本。工作台由本机服务连接，支持手动停止。"
+  },
+  "license": "MIT",
+  "icon": "tool",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js",
+    "resident": true
+  },
+  "contributes": {
+    "hooks": [
+      { "id": "studio-disabled", "event": "plugin.disabled", "handler": "hooks.studio.close", "mode": "observe" },
+      { "id": "studio-uninstalled", "event": "plugin.uninstalled", "handler": "hooks.studio.close", "mode": "observe" }
+    ],
+    "uiEntries": [
+      { "id": "studio-launch", "title": { "default": "Design Studio", "zh-CN": "设计工作台" }, "slot": "chat.header.menu", "page": "dist/pages/studio-launch.html", "icon": "tool" }
+    ],
+    "overlay": {
+      "purpose": "手动开启前台悬浮对照，边聊天边看当前项目缩图，可收起或回到工作台。",
+      "surfaces": [
+        { "id": "dock", "page": "dist/pages/studio-dock.html", "width": 264, "height": 448, "draggable": true, "snap": "none" },
+        { "id": "preview", "page": "dist/pages/studio-overlay.html", "width": 264, "height": 456, "draggable": true, "snap": "none" }
+      ]
+    },
+    "workspaceTools": [
+      {
+        "id": "studio",
+        "title": {
+          "default": "Design Studio",
+          "zh-CN": "设计工作台"
+        },
+        "description": {
+          "default": "Create, preview, edit and export a design.",
+          "zh-CN": "新建设计，或打开项目进行编辑、预览和导出。"
+        },
+        "icon": "tool",
+        "category": "设计",
+        "pageFile": "dist/pages/studio-launch.html"
+      }
+    ],
+    "modelAccess": {
+      "purpose": "为后续设计分析与编排能力访问使用者已配置的模型。"
+    },
+    "skills": [
+      {
+        "id": "ui-design",
+        "file": "dist/skills/ui-design/SKILL.md"
+      }
+    ],
+    "tools": [
+      {
+        "id": "health",
+        "title": {
+          "default": "Plugin health",
+          "zh-CN": "插件健康检查"
+        },
+        "description": {
+          "default": "Return the plugin runtime status and optionally host app information.",
+          "zh-CN": "返回插件运行时状态，可选读取宿主应用信息。"
+        },
+        "inputSchema": "schemas/health.input.json",
+        "handler": "tools.health"
+      },
+      {
+        "id": "preview_page",
+        "title": {"default": "Preview design", "zh-CN": "预览设计"},
+        "description": {"default": "Preview static HTML in the connected mobile workbench. Before calling from chat, briefly remind the user to switch back to the built-in browser workbench and keep it in the foreground. Preview waits only briefly if the browser is hidden. Set target to the absolute path of a workspace HTML file or directory with an index page, not a URL. This tool never launches the browser or grants permission.", "zh-CN": "在已连接的手机工作台静态预览本地 HTML。从聊天调用前，先简短提醒用户切回内置浏览器工作台并保持在前台。浏览器隐藏时，预览只会短暂等候。target 填工作区内的绝对路径（HTML 文件或含 index.html/index.htm 的目录），不接受网址。工具不会自动打开浏览器或授权。"},
+        "inputSchema": "schemas/agent/preview_page.input.json",
+        "handler": "tools.preview_page"
+      },
+      {
+        "id": "read_design_changes",
+        "title": {"default": "Read design changes", "zh-CN": "读取设计变更"},
+        "description": {"default": "Use the targetKey from preview_page to read summaries of successful saves for that page in this mobile workbench session. Returns unread entries unless from specifies a starting sequence number. Returned entries are marked as read.", "zh-CN": "用 preview_page 提供的 targetKey 查看本次手机工作台会话中该页已保存的变更摘要。默认返回未读项，也可用 from 指定起始序号；返回的条目标为已读。"},
+        "inputSchema": "schemas/agent/read_design_changes.input.json",
+        "handler": "tools.read_design_changes"
+      },
+      {
+        "id": "check_design",
+        "title": {"default": "Check design", "zh-CN": "检查设计"},
+        "description": {"default": "Check sanitized HTML and measure static layouts of loaded screens in the connected mobile workbench. Unmeasured views are not passes. For severe issues, open any temporary PNG paths with viewImage before the service stops.", "zh-CN": "在已连接的手机工作台检查已载入的安全 HTML 快照，测量静态布局。未测视口不算通过。严重问题若附 PNG 临时路径，请在服务停止前用 viewImage 查看。"},
+        "inputSchema": "schemas/agent/check_design.input.json",
+        "handler": "tools.check_design"
+      },
+      {
+        "id": "look_design",
+        "title": {"default": "Look at design", "zh-CN": "查看设计"},
+        "description": {"default": "Render up to three static top-of-page viewports from loaded screens in the connected mobile workbench, not chat or live interactions. Open the temporary PNG paths with viewImage before the service stops.", "zh-CN": "在已连接的手机工作台渲染已载入页面的顶部静态视口，最多 3 张，不截取聊天或试用内容。请在服务停止前用 viewImage 查看返回的 PNG 临时路径。"},
+        "inputSchema": "schemas/agent/look_design.input.json",
+        "handler": "tools.look_design"
+      },
+      {
+        "id": "extract_design_system",
+        "title": {"default": "Extract design guidelines", "zh-CN": "提取设计规范"},
+        "description": {"default": "Read CSS variables and color declarations from local HTML in the connected mobile workbench. Supply 1–5 absolute workspace paths in sources. Does not visit websites, write files or change defaults.", "zh-CN": "在已连接的手机工作台从本地 HTML 只读提取 CSS 变量和颜色声明。sources 填当前工作区内 1–5 个绝对路径；不访问外站、不写文件、不修改默认设计规范。"},
+        "inputSchema": "schemas/agent/extract_design_system.input.json",
+        "handler": "tools.extract_design_system"
+      },
+      {
+        "id": "save_frame",
+        "title": {"default": "Save frame", "zh-CN": "保存外壳"},
+        "description": {"default": "Submit a frame directory for review in the connected mobile workbench. Set dir to an absolute workspace path. Keep the workbench in the foreground. Saving requires explicit user confirmation. Opening the panel does not mean the frame was saved.", "zh-CN": "在已连接的手机工作台提交画框目录供核对，dir 填当前工作区内的绝对路径。工作台须保持在前台，保存需用户手动确认。打开面板不代表已保存。"},
+        "inputSchema": "schemas/agent/save_frame.input.json",
+        "handler": "tools.save_frame"
+      },
+      {
+        "id": "find_photos",
+        "title": {"default": "Find photos", "zh-CN": "查找图片"},
+        "description": {"default": "Search 64 AI-generated examples by OrderG-X (CC0 1.0), not real photographs. View offline thumbnails in Assets or Gallery. This tool returns text only, not images or file paths.", "zh-CN": "搜索 OrderG-X 用 AI 生成的 64 张示例图（CC0 1.0），不是实拍照片。可在「素材」或「图库」看离线缩略图。助手只返回文字记录，不提供图片或图片路径。"},
+        "inputSchema": "schemas/agent/find_photos.input.json",
+        "handler": "tools.find_photos"
+      },
+      {
+        "id": "find_icons",
+        "title": {"default": "Find icons", "zh-CN": "查找图标"},
+        "description": {"default": "Search 1,506 Tabler and Phosphor icons offline by Chinese or English keywords. Preview them in Assets. This tool returns text records without file paths.", "zh-CN": "用中英文关键词离线搜索 1506 个 Tabler 和 Phosphor 图标。可在「素材」看预览。助手只返回文字记录，不提供图标文件路径。"},
+        "inputSchema": "schemas/agent/find_icons.input.json",
+        "handler": "tools.find_icons"
+      },
+      {
+        "id": "use_icons",
+        "title": {"default": "Use icons", "zh-CN": "应用图标"},
+        "description": {"default": "Return inline SVG source for selected icons that are bundled in the offline catalog. This tool does not write to a workspace directory.", "zh-CN": "返回随包离线目录中已内嵌图标的 SVG 源码；此工具不会写入工作区目录。"},
+        "inputSchema": "schemas/agent/use_icons.input.json",
+        "handler": "tools.use_icons"
+      },
+      {
+        "id": "find_components",
+        "title": {"default": "Find components", "zh-CN": "查找组件"},
+        "description": {"default": "Search reusable interaction and motion components, or retrieve a compact source snippet by id.", "zh-CN": "搜索可复用的交互与动效组件，或按 id 获取精简源码片段。"},
+        "inputSchema": "schemas/agent/find_components.input.json",
+        "handler": "tools.find_components"
+      },
+      {
+        "id": "use_fonts",
+        "title": {"default": "Use fonts", "zh-CN": "应用字体"},
+        "description": {"default": "Match a font by its exact name or ID in the offline catalog and return copyable CSS. No files are installed or written.", "zh-CN": "按字体名称或 ID 精确匹配离线目录，返回可复制的 CSS。使用设备已有字体，不安装字体或写入文件。"},
+        "inputSchema": "schemas/agent/use_fonts.input.json",
+        "handler": "tools.use_fonts"
+      },
+      {
+        "id": "pick_style",
+        "title": {"default": "Pick a style", "zh-CN": "选择风格"},
+        "description": {"default": "Suggest visual directions from a design subject when an original style has not been decided.", "zh-CN": "在尚未确定原创风格时，根据设计题材提供视觉方向灵感。"},
+        "inputSchema": "schemas/agent/pick_style.input.json",
+        "handler": "tools.pick_style"
+      },
+      {
+        "id": "handoff_design",
+        "title": {"default": "Handoff design", "zh-CN": "交接设计"},
+        "description": {"default": "List loaded screens for handoff in the connected mobile workbench. Keep the workbench in the foreground. Exporting a handoff ZIP requires explicit user confirmation. The list is not proof of export, and no framework code is generated.", "zh-CN": "在已连接的手机工作台按批列出已载入的设计屏。工作台须保持在前台，导出交接 ZIP 需用户手动确认。列出清单不代表已导出，也不生成目标框架代码。"},
+        "inputSchema": "schemas/agent/handoff_design.input.json",
+        "handler": "tools.handoff_design"
+      },
+      {
+        "id": "compare_design",
+        "title": {"default": "Compare design", "zh-CN": "比对设计"},
+        "description": {"default": "Compare a loaded design with local HTML in the connected mobile workbench, pixel by pixel across the entire static viewport at the top of each page. Set url to an absolute workspace path. If a temporary difference PNG is returned, open its path with viewImage before the service stops.", "zh-CN": "在已连接的手机工作台逐像素比对已载入的设计与本地 HTML，仅比较页面顶部的完整静态视口。url 填当前工作区内的绝对路径。若返回差异图 PNG 临时路径，请在服务停止前用 viewImage 查看。"},
+        "inputSchema": "schemas/agent/compare_design.input.json",
+        "handler": "tools.compare_design"
+      }
+    ]
+  }
+}

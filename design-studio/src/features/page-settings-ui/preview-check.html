@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>页面设置 UI 检查</title>
+  <style>html,body{margin:0;min-height:100%;background:#e8edf4}body{padding:12px}#root{width:100%;max-width:100%;margin:auto}</style>
+</head>
+<body>
+  <main id="root"></main>
+  <script type="module">
+    import { mount } from './index.mjs'
+    const root = document.querySelector('#root')
+    window.__saved = null
+    window.__disposed = false
+    window.__dispose = mount(root, {
+      title: '移动端页面设置',
+      settings: { kind: 'app', safeArea: { enabled: true, top: 47, bottom: 34, left: 0, right: 0 }, theme: 'light', pageState: 'default' },
+      onSave(value) { window.__saved = value },
+      onRestore() { window.__restored = true },
+      registerSystemBackHandler(handler) { window.__back = handler; return () => { window.__back = null } },
+    })
+  </script>
+</body>
+</html>

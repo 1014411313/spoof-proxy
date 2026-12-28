@@ -1,0 +1,15 @@
+{
+  "name": "ordergx-design-studio",
+  "version": "1.0.7",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:pages": "node build-pages.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "watch": "tsc --watch -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "strict": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "declaration": false,
+    "sourceMap": false,
+    "noEmitOnError": true,
+    "skipLibCheck": true,
+    "lib": ["ES2020", "DOM"],
+    "types": ["./types/env"]
+  },
+  "include": [
+    "src/index.ts",
+    "src/handlers/**/*.ts",
+    "src/agent/handlers/design-tools.ts",
+    "src/agent/tool-registry.ts",
+    "src/agent/tool-types.ts",
+    "src/features/canvas/index.ts",
+    "src/features/new-design/index.ts",
+    "src/features/new-design/styles.ts",
+    "src/features/new-design/types.ts",
+    "src/runtime/plugin-sdk.d.ts",
+    "types/**/*.d.ts"
+  ],
+  "exclude": ["src/pages"]
+}
