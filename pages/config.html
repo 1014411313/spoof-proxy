@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff"><meta name="color-scheme" content="light"><title>聚流 · 移动运维</title><link rel="stylesheet" href="assets/ui.css?v=1.2.97"></head><body>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff"><meta name="color-scheme" content="light"><title>聚流 · 移动运维</title><link rel="stylesheet" href="assets/ui.css?v=1.2.102"></head><body>
 <div class="app app-shell">
 <header class="topbar top"><div class="brand"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 512 512"><path fill="#62ffac" d="M147 96C247 96 263 267 368 125C391 94 446 111 432 159C389 303 294 416 135 416A33 33 0 0 1 135 350C205 350 255 327 296 287C216 338 178 282 110 282A31 31 0 0 1 110 220C183 220 216 278 279 231C216 234 194 158 147 158A31 31 0 0 1 147 96Z"/></svg><div><div class="brand-name">聚流</div><div class="brand-sub">本地模型服务</div></div></div><div class="top-actions"><span id="clock" class="sync-time">--:--:--</span><span id="runState" class="badge off">正在读取</span><button id="refreshBtn" class="icon-button" type="button" aria-label="刷新运行状态" title="刷新运行状态"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9a7 7 0 0 1 11.7-2L20 12M4 12l2.7 5a7 7 0 0 0 11.7-2"/></svg></button></div></header>
 <div class="page-head page-heading"><div><div class="eyebrow" id="viewDescription">本地服务 · 实时状态</div><h1 id="viewTitle" tabindex="-1">运行总览</h1></div><div class="head-date"><span id="todayLabel">本地时间</span><button id="backView" class="small-button" type="button" hidden>‹ 返回运行</button></div></div>
@@ -85,7 +85,7 @@
     <section class="card telemetry-distribution" aria-labelledby="telemetryDistributionTitle"><h3 id="telemetryDistributionTitle" class="visually-hidden">按模型或供应商分布</h3><div id="telemetryBreakdown" class="telemetry-breakdown" role="list" aria-live="polite"></div><details class="telemetry-breakdown-table"><summary>以表格查看分布</summary><div class="telemetry-table-wrap"><table><caption>所选期间各供应商和模型统计</caption><thead><tr><th scope="col">维度</th><th scope="col">供应商</th><th scope="col">名称</th><th scope="col">请求</th><th scope="col">输入 Token</th><th scope="col">输出 Token</th></tr></thead><tbody id="telemetryBreakdownRows"></tbody></table></div></details></section>
 
     <div class="section-row"><h2 class="section-title">请求记录</h2><span id="telemetryRecentCount" class="eyebrow">最近 60 条</span></div>
-    <section class="telemetry-recent" aria-labelledby="telemetryRecentTitle"><h3 id="telemetryRecentTitle" class="visually-hidden">请求搜索与筛选</h3><label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"></circle><path d="m16 16 4.2 4.2"></path></svg><input id="telemetrySearch" type="search" inputmode="search" autocomplete="off" placeholder="搜索接口、模型、地址" aria-label="搜索本地请求" aria-describedby="telemetrySearchHint"></label><p id="telemetrySearchHint" class="fine-print">仅搜索安全展示字段；接口不含查询参数。</p><div class="filter-row" id="telemetryRequestFilters" aria-label="请求结果筛选"><button class="filter-chip active" type="button" data-telemetry-filter="all" aria-pressed="true">全部</button><button class="filter-chip" type="button" data-telemetry-filter="errors" aria-pressed="false">错误</button><button class="filter-chip" type="button" data-telemetry-filter="compact" aria-pressed="false" hidden>历史折叠</button><button class="filter-chip" type="button" data-telemetry-filter="trim" aria-pressed="false" hidden>工具截断</button></div><div id="telemetryRecentList" class="telemetry-recent-list request-list" role="list"></div><p id="telemetryRecentEmpty" class="empty-state" hidden>当前范围没有请求记录。</p><details class="telemetry-request-table"><summary>以表格查看请求记录</summary><div class="telemetry-table-wrap"><table><caption>本地请求遥测，仅显示安全字段</caption><thead><tr><th scope="col">时间</th><th scope="col">供应商 / 模型</th><th scope="col">调用接口</th><th scope="col">状态与耗时</th><th scope="col">Token 用量</th><th scope="col">网络地址</th></tr></thead><tbody id="telemetryRequestRows"></tbody></table></div></details></section>
+    <section class="telemetry-recent" aria-labelledby="telemetryRecentTitle"><h3 id="telemetryRecentTitle" class="visually-hidden">请求搜索与筛选</h3><label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"></circle><path d="m16 16 4.2 4.2"></path></svg><input id="telemetrySearch" type="search" inputmode="search" autocomplete="off" placeholder="搜索接口、模型、地址" aria-label="搜索本地请求" aria-describedby="telemetrySearchHint"></label><p id="telemetrySearchHint" class="fine-print">仅搜索安全展示字段；接口不含查询参数。</p><div class="filter-row" id="telemetryRequestFilters" aria-label="请求结果筛选"><button class="filter-chip active" type="button" data-telemetry-filter="all" aria-pressed="true">全部</button><button class="filter-chip" type="button" data-telemetry-filter="errors" aria-pressed="false">错误</button></div><div id="telemetryRecentList" class="telemetry-recent-list request-list" role="list"></div><p id="telemetryRecentEmpty" class="empty-state" hidden>当前范围没有请求记录。</p><details class="telemetry-request-table"><summary>以表格查看请求记录</summary><div class="telemetry-table-wrap"><table><caption>本地请求遥测，仅显示安全字段</caption><thead><tr><th scope="col">时间</th><th scope="col">供应商 / 模型</th><th scope="col">调用接口</th><th scope="col">状态与耗时</th><th scope="col">Token 用量</th><th scope="col">网络地址</th></tr></thead><tbody id="telemetryRequestRows"></tbody></table></div></details></section>
 
     <div class="section-row"><h2 class="section-title">运行日志</h2><span class="tag">最近 10 条</span></div>
     <p class="fine-print">这里记录插件启停、同步和后台任务。要看单次请求的结果与耗时，请查看上方的请求记录。</p>
@@ -134,7 +134,7 @@
         <input type="range" id="nativeCompactInterval" min="1" max="1000" value="90" aria-describedby="compactIntervalHint">
         <small class="fine-print" id="compactIntervalHint">85 条时提醒；到 90 条，等工具完成后请助手交接进度并暂停；到 95 条，确认安全后才尝试停止任务。</small>
       </div>
-      <p class="fine-print">确认压缩成功后，只续接未完成的任务。正常结束不补发「继续」，超限时仍会尝试恢复。</p>
+      <p class="fine-print">自动压缩成功后，聚流会在原会话发送一次「继续」，即使任务已完成或正在等待你选择。手动压缩不发送。</p>
       <button type="button" class="small-button" data-go="providers">前往连接设置</button>
       <p class="fine-print">关闭自动压缩后，仍可在悬浮窗里手动压缩。</p>
     </div>
@@ -250,27 +250,12 @@ function telemetrySuccessStats(requests) {
 function telemetryRecentMatches(record, filter, query) {
   if (!record || !telemetryRecordSearchText(record).includes(query)) return false;
   if (filter === 'errors') return telemetryStatusParts(record).label === '错误';
-  if (filter === 'compact') return record.compacted === true;
-  if (filter === 'trim') return record.trimmed === true;
   return filter === 'all';
 }
 
-function telemetrySyncFilterCapabilities(records) {
-  const capabilities = {
-    compact: records.some(record => typeof record?.compacted === 'boolean'),
-    trim: records.some(record => typeof record?.trimmed === 'boolean'),
-  };
+function telemetrySyncFilters() {
   for (const button of document.querySelectorAll('#telemetryRequestFilters [data-telemetry-filter]')) {
-    const filter = button.dataset.telemetryFilter;
-    if (Object.hasOwn(capabilities, filter)) button.hidden = !capabilities[filter];
-    const active = filter === telemetryRecentFilter;
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-pressed', String(active));
-  }
-  if (!Object.hasOwn(capabilities, telemetryRecentFilter) || capabilities[telemetryRecentFilter]) return;
-  telemetryRecentFilter = 'all';
-  for (const button of document.querySelectorAll('#telemetryRequestFilters [data-telemetry-filter]')) {
-    const active = button.dataset.telemetryFilter === 'all';
+    const active = button.dataset.telemetryFilter === telemetryRecentFilter;
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
   }
@@ -478,9 +463,6 @@ function telemetryRecordDetails(record) {
   add('结果 / 总耗时', state.status + ' · ' + telemetryElapsed(record?.elapsedTotalMs));
   add('Token 用量', '输入 ' + telemetryRecentUsageLabel(record, 'inputTokens') + ' · 输出 ' + telemetryRecentUsageLabel(record, 'outputTokens') + ' · 总计 ' + telemetryRecentUsageLabel(record, 'totalTokens'));
   add('连接方式', telemetryIpDetails(record).map(([label, value]) => label + '：' + value).join('；'));
-  const compact = record?.compacted === true ? '历史已折叠' : typeof record?.compacted === 'boolean' ? '历史未折叠' : '折叠状态未知';
-  const trim = record?.trimmed === true ? '工具已截断' : typeof record?.trimmed === 'boolean' ? '工具未截断' : '截断状态未知';
-  add('上下文处理', compact + ' · ' + trim);
   const upstream = telemetryText(record?.upstreamProtocol, 80), inbound = telemetryText(record?.inboundProtocol, 80);
   add('API 协议', '上游 ' + upstream + ' · 入站 ' + inbound + ' · ' + telemetryRoute(record?.endpoint));
   const more = telemetryMakeNode('details', 'telemetry-record-more');
@@ -493,7 +475,7 @@ function telemetryRenderRecent() {
   const list = $('telemetryRecentList'), body = $('telemetryRequestRows'), query = String($('telemetrySearch').value || '').trim().toLocaleLowerCase();
   list.replaceChildren(); body.replaceChildren();
   const records = Array.isArray(telemetryData?.recent) ? telemetryData.recent.slice(0, 60) : [];
-  telemetrySyncFilterCapabilities(records);
+  telemetrySyncFilters();
   const matches = records.filter(record => telemetryRecentMatches(record, telemetryRecentFilter, query));
   telemetrySetText('telemetryRecentCount', matches.length + ' 条匹配 · 内存最多 60 条');
   $('telemetryRecentEmpty').hidden = matches.length > 0;
@@ -1027,18 +1009,19 @@ function homeRequestUsage(record){
 function homeRequestDetail(row,record,key){
  const open=row.getAttribute('aria-expanded')==='true';row.setAttribute('aria-expanded',String(!open));const old=row.querySelector('.request-detail');if(old)old.remove();if(open){homeExpandedRequest='';return;}
  homeExpandedRequest=key;const detail=document.createElement('span');detail.className='request-detail';detail.id='home-request-'+key.replace(/[^a-zA-Z0-9_-]/g,'-').slice(0,80);row.setAttribute('aria-controls',detail.id);
- const provider=(state.config?.providers||[]).find(item=>item.id===record.providerId)?.name||record.provider||record.providerId||'未知',model=record.model||record.modelId||'未知',status=record.error?'请求失败'+(Number.isFinite(record.upstreamStatus)?' · HTTP '+record.upstreamStatus:''):(Number.isFinite(record.upstreamStatus)?'HTTP '+record.upstreamStatus:'未知'),elapsed=Number.isFinite(record.ms)?telemetryElapsed(record.ms):Number.isFinite(record.elapsedTotalMs)?telemetryElapsed(record.elapsedTotalMs):'未知';
- const connection=record.ip||record.targetIp||record.proxyPeerIp||'未记录';const flags=[];if(record.compacted)flags.push('历史折叠 '+record.compacted);if(record.trimmed)flags.push('工具截断');if(Array.isArray(record.flags))flags.push(...record.flags);
+ const provider=(state.config?.providers||[]).find(item=>item.id===record.providerId)?.name||record.provider||record.providerId||'未知',model=record.model||record.modelId||record.actualModel||'未提供模型',status=record.error&&!record.outcome?'请求失败':telemetryStatusParts(record).status,elapsed=Number.isFinite(record.ms)?telemetryElapsed(record.ms):Number.isFinite(record.elapsedTotalMs)?telemetryElapsed(record.elapsedTotalMs):'未知';
+ const connection=record.connection==='direct'?'直连':record.connection==='proxy'?'通过代理':'未记录';
  const protocol=record.upstreamProtocol||record.inboundProtocol||'未知';
- for(const [label,value] of [['供应商 / 模型',provider+' · '+model],['结果 / 总耗时',status+' · '+elapsed],['Token 用量',homeRequestUsage(record)??'未知'],['连接方式',connection],['上下文处理',flags.join(' · ')||'未记录'],['API 协议',protocol]]){const item=document.createElement('div');item.append(document.createTextNode(label));const valueNode=document.createElement('b');valueNode.textContent=String(value);item.append(valueNode);detail.append(item);}row.append(detail);
+ for(const [label,value] of [['供应商 / 模型',provider+' · '+model],['结果 / 总耗时',status+' · '+elapsed],['Token 用量',homeRequestUsage(record)??'未知'],['连接方式',connection],['API 协议',protocol]]){const item=document.createElement('div');item.append(document.createTextNode(label));const valueNode=document.createElement('b');valueNode.textContent=String(value);item.append(valueNode);detail.append(item);}row.append(detail);
 }
 function renderHomeRecent(){
  const box=$('requestFeed');if(!box)return;const records=Array.isArray(state.stats?.recent)?state.stats.recent.slice(0,3):[];box.replaceChildren();if(!records.length){const empty=document.createElement('div');empty.className='empty-state';empty.textContent=state.loading?'正在读取最近请求':loadFailed?'请求记录读取失败，请重新加载。':state.running?'暂无请求记录；发起聊天后可在这里查看。':'启动服务并在 AiCode 发起聊天后，这里会显示请求记录。';box.append(empty);return;}
  for(const [index,record] of records.entries()){
   const key=homeRequestKey(record,index),row=document.createElement('button');row.type='button';row.className='request-row';row.dataset.request=key;row.setAttribute('aria-expanded','false');
-  const light=document.createElement('i');light.className='request-light'+(record.error||Number(record.upstreamStatus)>=400?' fail':'');
-  const text=document.createElement('span');text.className='request-text';const title=document.createElement('b');title.textContent=(record.method||'请求')+' '+String(record.url||record.endpoint||'未知').split(/[?#]/)[0];const sub=document.createElement('small');const provider=(state.config?.providers||[]).find(item=>item.id===record.providerId)?.name||record.provider||record.providerId||'未知';const when=record.ts||record.timestamp?new Date(record.ts||record.timestamp).toLocaleTimeString('zh-CN',{hour12:false}):'时间未知';sub.textContent=(record.model||record.modelId||'模型未知')+' · '+provider+' · '+when;text.append(title,sub);
-  const meta=document.createElement('span');meta.className='request-meta';const result=document.createElement('b');result.textContent=(Number.isFinite(record.upstreamStatus)?record.upstreamStatus:record.error?'错误':'未知')+' · '+(Number.isFinite(record.ms)?telemetryElapsed(record.ms):Number.isFinite(record.elapsedTotalMs)?telemetryElapsed(record.elapsedTotalMs):'未知');meta.append(result,document.createTextNode(homeRequestUsage(record)??'用量未知'));
+  const outcome=telemetryStatusParts(record);
+  const light=document.createElement('i');light.className='request-light'+(record.error||['错误','已取消','未完成'].includes(outcome.label)?' fail':'');
+  const text=document.createElement('span');text.className='request-text';const title=document.createElement('b');title.textContent=(record.method||'请求')+' '+String(record.url||record.endpoint||'未知').split(/[?#]/)[0];const sub=document.createElement('small');const provider=(state.config?.providers||[]).find(item=>item.id===record.providerId)?.name||record.provider||record.providerId||'未知';const when=record.ts||record.timestamp?new Date(record.ts||record.timestamp).toLocaleTimeString('zh-CN',{hour12:false}):'时间未知';sub.textContent=(record.model||record.modelId||record.actualModel||'未提供模型')+' · '+provider+' · '+when;text.append(title,sub);
+  const meta=document.createElement('span');meta.className='request-meta';const result=document.createElement('b');result.textContent=(record.error&&!record.outcome?'请求失败':outcome.status)+' · '+(Number.isFinite(record.ms)?telemetryElapsed(record.ms):Number.isFinite(record.elapsedTotalMs)?telemetryElapsed(record.elapsedTotalMs):'未知');meta.append(result,document.createTextNode(homeRequestUsage(record)??'用量未知'));
   row.append(light,text,meta);row.onclick=()=>homeRequestDetail(row,record,key);box.append(row);if(homeExpandedRequest===key)homeRequestDetail(row,record,key);
  }
 }
@@ -1066,7 +1049,7 @@ function renderStatus(){
  $('overlayAlwaysSwitch').disabled=$('overlayToggle').disabled;
  $('overlayAlwaysSwitch').setAttribute('aria-checked',String(state.overlayAlways===true));
  $('settingsOverlayPreview').dataset.running=String(on&&!unavailable);
- $('overlayToggle').textContent=state.overlayActive?'关闭悬浮窗':'显示悬浮窗';$('overlayToggle').setAttribute('aria-pressed',String(!!state.overlayActive));$('settingsOverlaySwitch').disabled=$('overlayToggle').disabled;$('settingsOverlaySwitch').setAttribute('aria-checked',String(!!state.overlayActive));const latest=s.recent?.[0];$('settingsOverlayPreviewState').textContent=unavailable?'等待真实运行状态':on?'聚流运行中':'聚流已停止';$('settingsOverlayPreviewRequest').textContent=latest?'最近请求 · '+(Number.isFinite(latest.upstreamStatus)?latest.upstreamStatus:latest.error?'错误':'状态未知')+' · '+(Number.isFinite(latest.ms)?telemetryElapsed(latest.ms):'耗时未知'):'最近请求 · 暂无记录';$('settingsOverlayPreviewModel').textContent='模型 '+(latest?.actualModel||latest?.model||latest?.modelId||'未知');renderHomeRecent();renderLogs();telemetryScheduleRefresh();renderLocalApi();if(saving||probeRunning)for(const control of document.querySelectorAll('button,input,select,textarea'))if(control.id!=='probeCancel')control.disabled=true;
+ $('overlayToggle').textContent=state.overlayActive?'关闭悬浮窗':'显示悬浮窗';$('overlayToggle').setAttribute('aria-pressed',String(!!state.overlayActive));$('settingsOverlaySwitch').disabled=$('overlayToggle').disabled;$('settingsOverlaySwitch').setAttribute('aria-checked',String(!!state.overlayActive));const latest=s.recent?.[0];$('settingsOverlayPreviewState').textContent=unavailable?'等待真实运行状态':on?'聚流运行中':'聚流已停止';$('settingsOverlayPreviewRequest').textContent=latest?'最近请求 · '+(latest.error&&!latest.outcome?'请求失败':telemetryStatusParts(latest).status)+' · '+(Number.isFinite(latest.ms)?telemetryElapsed(latest.ms):'耗时未知'):'最近请求 · 暂无记录';$('settingsOverlayPreviewModel').textContent='模型 '+(latest?.actualModel||latest?.model||latest?.modelId||'未知');renderHomeRecent();renderLogs();telemetryScheduleRefresh();renderLocalApi();if(saving||probeRunning)for(const control of document.querySelectorAll('button,input,select,textarea'))if(control.id!=='probeCancel')control.disabled=true;
 }
 function clearProbePlan(){planId='';probePlanRevision++;$('probeConfirm').checked=false;$('probePlan').hidden=false;$('probePlan').dataset.state='empty';const planEmpty=document.createElement('p');planEmpty.className='fine-print';planEmpty.textContent='预览不会发送测试请求。';$('probeSummary').replaceChildren(planEmpty);$('probeResults').hidden=false;$('probeResults').dataset.state='empty';const empty=document.createElement('p');empty.className='empty-state';empty.textContent='暂无检测历史。';$('probeResultList').replaceChildren(empty);$('probeConfirmRow').hidden=true;$('probeProgress').hidden=true;$('test').hidden=false;$('probeRun').hidden=true;$('probeCancel').hidden=true;$('probeRun').disabled=true;}
 let probeUiDisabled=[];

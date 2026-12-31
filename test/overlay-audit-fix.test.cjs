@@ -103,161 +103,115 @@ test('浮层保留稀疏点，缺失计数不伪造，未取得真实返回模�
   assert.match(html, /id="responseModel"[^>]*aria-label="最近返回模型暂无记录">暂无记录<\/span>/);
 });
 
-test('压缩命令先完成发送，再写入 sent 并绑定 runId；只有明确拒绝码可判定 not_sent', async () => {
-  const sources = ['sendCompressionCommand', 'bindCompressionRun', 'runIdOf', 'isDefinitelyNotSent'].map((name) => {
-    const match = html.match(new RegExp(`(?:async )?function ${name}\\([^\n]+`));
-    assert.ok(match, `应找到 ${name}`);
-    return match[0];
+async function restrictedOverlay() {
+  const node = () => ({
+    textContent: '', dataset: {}, style: {}, classList: { toggle() {}, remove() {}, add() {} },
+    setAttribute() {}, append() {}, replaceChildren() {},
   });
-  const events = [];
-  const sandbox = {
-    aicode: {
-      chat: {
-        async sendMessage() { events.push('send-resolved'); },
-        async getRunState() { return { run: { runId: 'run-1' } }; },
-      },
-      async invoke(_handler, args) { events.push(args.action); return { acquired: true }; },
+  const ids = Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, node()]));
+  const requests = [], timers = new Map();
+  let receive, time = Date.now(), seq = 0;
+  const overlay = {
+    self: async () => ({ overlayId: 'test', width: 48, height: 48 }),
+    resize: async () => {}, setDragRegion: async () => {},
+    onMessage(fn) { receive = fn; },
+    async postMessage(message) {
+      if (message.type === 'manualCompress') requests.push({ ...message });
+      return null;
     },
   };
-  vm.createContext(sandbox);
-  vm.runInContext(`let manualOperationState=null;\n${sources.join('\n')}\nthis.api={sendCompressionCommand,isDefinitelyNotSent};`, sandbox);
-  assert.equal(await sandbox.api.sendCompressionCommand('s', 'op-1'), 'sent');
-  assert.deepEqual(events, ['send-resolved', 'sent', 'bind']);
-  assert.equal(sandbox.api.isDefinitelyNotSent({ code: 'CHAT_BUSY' }), true);
-  assert.equal(sandbox.api.isDefinitelyNotSent({ code: 'CHAT_UI_UNAVAILABLE' }), true);
-  assert.equal(sandbox.api.isDefinitelyNotSent(new Error('network disconnected')), false);
-
-  for (const [error, delivery] of [[{ code: 'CHAT_BUSY' }, 'not_sent'], [{ code: 'CHAT_UI_UNAVAILABLE' }, 'not_sent'], [{ code: 'ECONNRESET' }, 'unknown']]) {
-    events.length = 0;
-    sandbox.aicode.chat.sendMessage = async () => { throw error; };
-    await assert.rejects(sandbox.api.sendCompressionCommand('s', 'op-2'), (caught) => caught.delivery === delivery);
-    assert.deepEqual(events, [], 'sendMessage reject 时不能调用 sent/bind');
-  }
-  events.length = 0;
-  sandbox.aicode.chat.sendMessage = async () => events.push('send-resolved');
-  sandbox.aicode.invoke = async (_handler, args) => { events.push(args.action); if (args.action === 'sent') throw new Error('sent registry response lost'); return { acquired: true }; };
-  await assert.rejects(sandbox.api.sendCompressionCommand('s', 'op-3'), (caught) => caught.delivery === 'unknown');
-  assert.deepEqual(events, ['send-resolved', 'sent'], '已入队后登记失败仍是 unknown，不进行 bind');
-});
-
-test('手动命令只有明确未入队且后台同意取消才释放操作锁，未知投递不取消', async () => {
-  const names = ['compressionRunReleased', 'cancelCompressionRun', 'releaseManualOperation', 'finishManualFailure', 'runStateConfirmsStopped', 'runIdOf'];
-  const sources = names.map(name => html.match(new RegExp(`(?:async )?function ${name}\\([^\\n]+`))[0]);
-  for (const [delivery, consent, expected] of [['not_sent', true, true], ['not_sent', false, false], ['unknown', true, false], ['sent', true, false]]) {
-    const calls = [];
-    let releases = 0;
-    const sandbox = {
-      aicode: {
-        invoke: async (_handler, args) => {
-          calls.push({ ...args });
-          return { status: consent ? 'released' : 'refused', released: consent, retained: !consent };
-        },
-        chat: { async getRunState() { return { running: true }; } },
-      },
-      releaseAutoLease() { releases += 1; },
-    };
-    vm.runInNewContext(`let manualOperationState={sessionId:'s',operationId:'op-1'},manualOperationLease={},compressing=true;\n${sources.join('\n')}\nthis.api={finishManualFailure,releaseManualOperation,get locked(){return compressing}};`, sandbox);
-    assert.equal(sandbox.api.releaseManualOperation('op-other'), false);
-    assert.equal(await sandbox.api.finishManualFailure({ delivery }), expected);
-    assert.equal(sandbox.api.locked, !expected);
-    assert.equal(releases, Number(expected));
-    assert.deepEqual(calls, delivery === 'not_sent' ? [{ action: 'cancel', sessionId: 's', operationId: 'op-1', delivery }] : []);
-  }
-});
-
-test('手动压缩异常后仅在匹配 run 的运行态确认结束时释放操作锁', async () => {
-  const names = ['runIdOf', 'runIsRunning', 'runStateConfirmsStopped', 'releaseManualOperation', 'finishManualFailure'];
-  const sources = names.map((name) => {
-    const match = html.match(new RegExp(`(?:async )?function ${name}\\([^\\n]+`));
-    assert.ok(match, `应找到 ${name}`);
-    return match[0];
-  });
-  let releaseCount = 0;
-  const sandbox = {
-    aicode: { chat: { async getRunState() { return { running: false, run: { runId: 'run-1' } }; } } },
-    releaseAutoLease() { releaseCount += 1; },
-  };
-  vm.createContext(sandbox);
-  vm.runInContext(["let manualOperationState={sessionId:'s',operationId:'op-1',runId:'run-1'},manualOperationLease={owner:'lease-1'},compressing=true;", ...sources, 'this.api={finishManualFailure,runStateConfirmsStopped,get locked(){return compressing},get lease(){return manualOperationLease}};'].join(String.fromCharCode(10)), sandbox);
-  assert.equal(await sandbox.api.finishManualFailure(new Error('run wait rejected'), null), true);
-  assert.equal(sandbox.api.locked, false);
-  assert.equal(sandbox.api.lease, null);
-  assert.equal(releaseCount, 1);
-  assert.equal(sandbox.api.runStateConfirmsStopped({ running: false }, { runId: 'run-1' }), false, '缺少可匹配 runId 时不得释放');
-});
-
-test('手动压缩 UI 超时不会提前释放未决操作的锁或 lease', async () => {
-  const functionSource = (name) => {
-    const match = html.match(new RegExp(`async function ${name}\\(\\)\\{[^\\n]+`));
-    assert.ok(match, `应找到 ${name}`);
-    return match[0];
-  };
-  let resolveRun;
-  let runStarted;
-  const started = new Promise((resolve) => { runStarted = resolve; });
-  const runWait = new Promise((resolve) => { resolveRun = resolve; });
-  const timers = new Map();
-  let nextTimer = 0;
-  let releaseCount = 0;
-  let listCount = 0;
-  const actionStatus = { textContent: '' };
-  const button = { textContent: '', disabled: false };
-  const sandbox = {
-    Date,
-    Math,
-    Promise,
-    Error,
-    String,
-    Number,
-    Set,
-    sendCount: 0,
-    $: (id) => id === 'actionStatus' ? actionStatus : button,
-    draw() {},
-    state: {}, activeSessionId: 'session-1',
-    async selectSession() { return 'session-1'; },
-    async listRecentMessages() { listCount += 1; return { messages: [], complete: true }; },
-    async getSessionState() { return { compaction: { sessionId: 'session-1' } }; },
-    confirmedRunId(session) { return session?.compaction?.lastConfirmedRunId || null; },
-    newConfirmedRun() { return null; },
-    runIdOf() { return null; },
-    eventConfirms() { return false; },
-    markerOf() { return null; },
-    async beginCompression() { return { owner: 'lease-1' }; },
-    releaseAutoLease() { releaseCount += 1; },
-    scheduleManualStateCheck() {},
-    async bindCompressionRun() {},
-    aicode: { chat: {
-      async sendMessage() { sendCount += 1; },
-      async getRunState() { return {}; },
-      waitForRun() { runStarted(); return runWait; },
-    } },
-    setTimeout(callback) { const id = ++nextTimer; timers.set(id, callback); return id; },
+  vm.runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1], {
+    aicode: { overlay }, document: { getElementById: id => ids[id], createElement: node },
+    Date: class extends Date { static now() { return time; } },
+    setTimeout(fn, delay) { timers.set(++seq, { fn, at: time + delay }); return seq; },
     clearTimeout(id) { timers.delete(id); },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const select = sessionId => receive({ type: 'state', payload: { sessionId, compaction: { sessionId }, stats: {} } });
+  select('one');
+  await ids.collapsed.onclick();
+  return {
+    ids, requests, select, receive, click: () => ids.manualCompress.onclick(),
+    tick(ms) {
+      time += ms;
+      for (const [id, timer] of [...timers]) if (timer.at <= time && timers.delete(id)) timer.fn();
+    },
   };
-  vm.createContext(sandbox);
-  vm.runInContext(`let compressing=false,manualOperationLease=null,manualOperationState=null,manualConfirmUntil=Date.now()+3000;\nasync function sendCompressionCommand(){sendCount+=1;manualOperationState.delivery='sent';}\nfunction releaseManualOperation(){releaseAutoLease(manualOperationLease);manualOperationLease=null;manualOperationState=null;compressing=false;}\nasync function finishManualFailure(){return false;}\n${functionSource('performManualCompress')}\n${functionSource('manualCompress')}\nthis.api={manualCompress,get locked(){return compressing},get lease(){return manualOperationLease}};`, sandbox);
+}
 
-  const manual = sandbox.api.manualCompress();
-  await started;
-  assert.equal(sandbox.sendCount, 1);
-  assert.ok(sandbox.api.lease);
-  const [timerId, fireTimeout] = [...timers.entries()][0];
-  assert.ok(fireTimeout, '应启动 60 秒手动操作 UI 等待计时器');
-  fireTimeout();
-  await manual;
+test('受限浮层只有 overlay 接口：二次确认只请求后台一次，投递和压缩成功分开显示', async () => {
+  const { click, ids, requests, receive } = await restrictedOverlay();
+  await click();
+  assert.match(ids.manualCompress.textContent, /确认/);
+  assert.equal(requests.length, 0);
+  await click(); await click();
+  assert.equal(requests.length, 1);
+  const [request] = requests;
+  assert.deepEqual(Object.keys(request).sort(), ['requestId', 'sessionId', 'type']);
+  assert.equal(request.sessionId, 'one');
+  assert.match(request.requestId, /^manual-[a-z0-9-]+$/);
+  assert.match(ids.actionStatus.textContent, /正在请求/);
+  receive({ ...request, status: 'sent' });
+  assert.match(ids.actionStatus.textContent, /宿主已接收 \/compress/);
+  assert.equal(ids.manualCompress.disabled, true);
+  receive({ ...request, status: 'confirmed' });
+  assert.match(ids.actionStatus.textContent, /已完成/);
+  assert.equal(ids.manualCompress.disabled, false);
+  receive({ ...request, status: 'sent' });
+  assert.match(ids.actionStatus.textContent, /已完成/);
+});
 
-  assert.match(actionStatus.textContent, /底层操作仍未决/);
-  assert.equal(sandbox.api.locked, true);
-  assert.ok(sandbox.api.lease);
-  assert.equal(releaseCount, 0);
-  await sandbox.api.manualCompress();
-  assert.equal(sandbox.sendCount, 1, '未决操作期间再次点击不得发送第二次压缩');
+test('浮窗恢复失败后，手动压缩已接收不算成功，确认后恢复正常', async () => {
+  const { click, ids, requests, receive } = await restrictedOverlay();
+  const compaction = { sessionId: 'one', autoCompact: true, recovery: { state: 'failed', message: '上次恢复失败', at: Date.now() } };
+  receive({ type: 'state', payload: { sessionId: 'one', compaction } });
+  assert.equal(ids.compactionState.textContent, '恢复失败');
+  await click(); await click();
+  receive({ ...requests[0], status: 'sent' });
+  assert.equal(ids.compactionState.textContent, '手动压缩中');
+  receive({ ...requests[0], status: 'confirmed' });
+  assert.equal(ids.compactionState.textContent, '自动压缩已开启');
+  assert.equal(ids.recovery.hidden, true);
+  assert.equal(ids.manualCompress.disabled, false);
+});
 
-  resolveRun();
-  for (let i = 0; i < 20 && sandbox.api.locked; i += 1) await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(listCount, 2);
-  assert.equal(sandbox.api.locked, false);
-  assert.equal(sandbox.api.lease, null);
-  assert.equal(releaseCount, 1);
-  assert.ok(timerId > 0);
+test('手动压缩确认超时或换会话失效，旧回执不能释放新会话的操作锁', async () => {
+  const { click, tick, ids, requests, receive, select } = await restrictedOverlay();
+  await click(); tick(3100); await click();
+  assert.equal(requests.length, 0);
+  select('two'); await click();
+  assert.equal(requests.length, 0);
+  await click(); select('three'); await click(); await click();
+  assert.deepEqual(requests.map(r => r.sessionId), ['two', 'three']);
+  receive({ ...requests[0], status: 'confirmed' });
+  receive({ ...requests[1], requestId: 'manual-other', status: 'confirmed' });
+  assert.equal(ids.manualCompress.disabled, true);
+  receive({ ...requests[1], status: 'interrupted' });
+  assert.match(ids.actionStatus.textContent, /取消/);
+  assert.equal(ids.manualCompress.disabled, false);
+});
+
+test('手动压缩明确拒收允许重新确认，未知投递和回执超时均不自动重发', async () => {
+  const { click, tick, ids, requests, receive } = await restrictedOverlay();
+  await click(); await click();
+  receive({ ...requests[0], status: 'rejected' });
+  assert.match(ids.actionStatus.textContent, /未接收/);
+  assert.equal(ids.manualCompress.disabled, false);
+  await click(); await click(); tick(30000);
+  assert.match(ids.actionStatus.textContent, /尚未确认/);
+  assert.equal(ids.manualCompress.disabled, true);
+  await click(); await click();
+  assert.equal(requests.length, 2);
+  tick(600000);
+  assert.equal(ids.manualCompress.disabled, false);
+  assert.equal(requests.length, 2);
+});
+
+test('手动压缩登记冲突时反馈未重复投递，不泄露宿主错误', async () => {
+  const { click, ids, requests, receive } = await restrictedOverlay();
+  await click(); await click();
+  receive({ ...requests[0], status: 'busy', message: '内部错误详情' });
+  assert.match(ids.actionStatus.textContent, /未重复发送/);
+  assert.doesNotMatch(ids.actionStatus.textContent, /内部错误详情/);
+  assert.equal(ids.manualCompress.disabled, false);
 });

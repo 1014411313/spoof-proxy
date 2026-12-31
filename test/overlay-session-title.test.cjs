@@ -313,3 +313,91 @@ test('迟到的选择不能抢占新选择、会话菜单、主会话启动或�
   await late(33, () => rt.boot('D'), 'D');
   await late(34, () => rt.call('overlay.message', { type: 'closed' }), 'D');
 });
+
+function manualRuntime(t, ...responses) {
+  const rt = runtime(t, (method, { sessionId }) => {
+    if (method === 'host.chat.listMessages') return { result: { sessionId, hasMore: false, messages: [] } };
+    if (method === 'host.chat.sendMessage') return responses.shift() ?? { result: { sessionId, accepted: true } };
+    return unavailable;
+  });
+  const request = (sessionId, requestId, method) => rt.call('overlay.message', {
+    payload: { type: 'manualCompress', sessionId, requestId },
+  }, method);
+  async function compress(requestId, status, sessionId = 's') {
+    const start = rt.posts.length;
+    const result = await request(sessionId, requestId);
+    const replies = rt.posts.slice(start).filter(post => post.payload.type === 'manualCompress');
+    assert.equal(replies.length, 1);
+    const payload = replies[0].payload;
+    assert.equal(payload.sessionId, sessionId);
+    assert.equal(payload.requestId, requestId);
+    assert.equal(payload.status, status);
+    assert.doesNotMatch(JSON.stringify([result, rt.posts]), /内部错误详情/);
+  }
+  function assertCommands(count) {
+    assert.deepEqual(rt.calls.filter(([method]) => method !== 'host.chat.listMessages'),
+      Array(count).fill(['host.chat.sendMessage', { sessionId: 's', text: '/compress' }]));
+  }
+  return { ...rt, requestManual: request, compress, assertCommands };
+}
+
+test('浮窗手动压缩仅允许页面发起，切换会话后拒绝旧目标', { timeout: 10000 }, async t => {
+  const rt = manualRuntime(t);
+  await rt.boot('s');
+  for (const method of ['tool.invoke', 'hook.invoke']) {
+    await assert.rejects(rt.requestManual('s', 'manual-1234', method), /插件页面/);
+  }
+  await rt.boot('other');
+  await rt.compress('manual-1234', 'stale', 's');
+  rt.assertCommands(0);
+});
+
+test('浮窗手动压缩只投递一次 /compress，重复请求和同会话新请求均忙，确认后不代发继续', { timeout: 10000 }, async t => {
+  const rt = manualRuntime(t);
+  await rt.boot('s');
+  await rt.compress('manual-1234', 'sent');
+  rt.assertCommands(1);
+  await rt.compress('manual-1234', 'busy');
+  await rt.compress('manual-1235', 'busy');
+  await rt.call('hooks.compactionConfirmed', { sessionId: 's', runId: 'compress-1', compacted: true }, 'hook.invoke');
+  assert.ok((await rt.call('ui.getState')).compaction.lastConfirmedAt);
+  rt.assertCommands(1);
+});
+
+test('浮窗手动压缩遇已有登记不投递，撤销登记和取消压缩轮后均可用新请求重试', { timeout: 10000 }, async t => {
+  const rt = manualRuntime(t);
+  await rt.boot('s');
+  const registration = { sessionId: 's', operationId: 'existing-1234' };
+  assert.equal((await rt.call('ui.compactionRun', { ...registration, action: 'start' })).acquired, true);
+  await rt.compress('manual-1234', 'busy');
+  rt.assertCommands(0);
+  assert.equal((await rt.call('ui.compactionRun', { ...registration, action: 'cancel', delivery: 'not_sent' })).released, true);
+  await rt.compress('manual-1235', 'sent');
+  rt.assertCommands(1);
+  const run = { sessionId: 's', runId: 'compress-1', scope: 'main' };
+  await rt.call('hooks.boot', run, 'hook.invoke');
+  await rt.call('hooks.compactionRunFinished', { ...run, status: 'cancelled', isCompaction: true }, 'hook.invoke');
+  await rt.compress('manual-1236', 'sent');
+  rt.assertCommands(2);
+});
+
+test('浮窗手动压缩遇明确拒收或聊天页不可用均释放登记，允许新请求重试', { timeout: 10000 }, async t => {
+  const rt = manualRuntime(t,
+    { result: { sessionId: 's', accepted: false, message: '内部错误详情' } },
+    { error: { code: 'CHAT_UI_UNAVAILABLE', message: '内部错误详情' } });
+  await rt.boot('s');
+  await rt.compress('manual-1234', 'rejected');
+  rt.assertCommands(1);
+  await rt.compress('manual-1235', 'rejected');
+  rt.assertCommands(2);
+  await rt.compress('manual-1236', 'sent');
+  rt.assertCommands(3);
+});
+
+test('浮窗手动压缩遇未知投递错误不泄露原文，保留登记防止重复发送', { timeout: 10000 }, async t => {
+  const rt = manualRuntime(t, { error: { code: 'ECONNRESET', message: '内部错误详情' } });
+  await rt.boot('s');
+  await rt.compress('manual-1234', 'unknown');
+  await rt.compress('manual-1235', 'busy');
+  rt.assertCommands(1);
+});

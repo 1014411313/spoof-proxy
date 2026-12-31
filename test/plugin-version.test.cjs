@@ -8,6 +8,12 @@ const path = require('node:path');
 const fs = require('node:fs');
 const manifest = require('../plugin.json');
 
+test('插件介绍只保留中文，符合宿主每种语言最多 600 个 UTF-16 单元的限制', () => {
+  assert.deepEqual(Object.keys(manifest.description), ['zh-CN']);
+  const text = manifest.description['zh-CN'].trim();
+  assert.ok(text.length > 0 && text.length <= 600);
+});
+
 test('清单 hook id 唯一，统计 handler 只声明一次', () => {
   const ids = manifest.contributes.hooks.map((hook) => hook.id);
   assert.equal(new Set(ids).size, ids.length);

@@ -305,12 +305,19 @@ function post(port, route, payload) {
 
 test('悬浮窗从运行时 compaction.sessionId 回退读取当前会话', async () => {
   const html = fs.readFileSync(path.join(__dirname, '../pages/overlay.html'), 'utf8');
-  const source = html.match(/async function currentSessionId\(\)\{[^}]+\}/)?.[0];
+  const source = html.match(/async function onProxyStatus\(payload\)\{[\s\S]*?\n\}/)?.[0];
   assert.ok(source);
-  const resolveSession = (activeSessionId, state) => vm.runInNewContext('('+source+')()', { activeSessionId, state });
+  const resolveSession = async (activeSessionId, payload) => {
+    const context = vm.createContext({ activeSessionId, state: {}, activePage: false, pickerVisible: false,
+      titleRequest: 0, manualRequest: null, clearTimeout() {}, draw() {}, $: () => ({}) });
+    const receive = vm.runInContext('(' + source + ')', context);
+    await receive(payload);
+    return context.activeSessionId;
+  };
   assert.equal(await resolveSession(null, { compaction: { sessionId: 'runtime-session' } }), 'runtime-session');
   assert.equal(await resolveSession(null, { sessionId: 'bound-session', compaction: { sessionId: 'runtime-session' } }), 'bound-session');
-  assert.equal(await resolveSession('active-session', { sessionId: 'bound-session' }), 'active-session');
+  assert.equal(await resolveSession('active-session', { compaction: { sessionId: 'runtime-session' } }), 'active-session');
+  assert.equal(await resolveSession('active-session', { sessionId: 'bound-session' }), 'bound-session');
   assert.equal(await resolveSession(null, { compaction: { sessionId: null } }), null);
 });
 

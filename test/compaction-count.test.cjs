@@ -7,7 +7,6 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
-const vm = require('node:vm');
 const { ConfigStore } = require('../dist/config-store');
 
 const root = path.join(__dirname, '..');
@@ -224,21 +223,17 @@ test('512 会话按最近活跃时间淘汰，不再按对象键顺序', { timeo
   assert.equal(saved.sessions['new-session'].rounds, 1);
 });
 
-test('浮层 localStorage 租约阻止其他页面并在重读校验后续用', () => {
-  const html = fs.readFileSync(path.join(root, 'pages/overlay.html'), 'utf8');
-  const acquire = html.match(/function acquireAutoLease\(\)\{[^\n]+/)[0];
-  const release = html.match(/function releaseAutoLease\(lease\)\{[^\n]+/)[0];
-  const values = new Map();
-  const localStorage = {
-    getItem: (key) => values.has(key) ? values.get(key) : null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: (key) => values.delete(key),
-  };
-  const context = { localStorage, Date, Math, AUTO_LEASE_KEY: 'lease', AUTO_LEASE_MS: 120000 };
-  vm.runInNewContext(`${acquire}\n${release}\nthis.api={acquireAutoLease,releaseAutoLease};`, context);
-  const lease = context.api.acquireAutoLease();
-  assert.ok(lease?.owner);
-  assert.equal(context.api.acquireAutoLease(), null);
-  context.api.releaseAutoLease(lease);
-  assert.ok(context.api.acquireAutoLease());
+test('手动压缩由后台仲裁并发登记，释放后须使用新编号', async t => {
+  const rt = runtime();
+  t.after(() => rt.stop());
+  const start = operationId => rt.call('ui.compactionRun', { sessionId: 's', action: 'start', operationId });
+  const ids = ['manual-first', 'manual-other', 'manual-first'];
+  const leases = await Promise.all(ids.map(start));
+  assert.equal(leases.filter(lease => lease.acquired).length, 1);
+  const operationId = rt.saved().sessions.s.pendingCompaction.operationId;
+  assert.equal(operationId, ids[leases.findIndex(lease => lease.acquired)]);
+  const cancelled = await rt.call('ui.compactionRun', { sessionId: 's', operationId, action: 'cancel', delivery: 'not_sent' });
+  assert.equal(cancelled.released, true);
+  assert.equal((await start(operationId)).acquired, false);
+  assert.equal((await start('manual-retry')).acquired, true);
 });

@@ -427,6 +427,7 @@ function installPreview(providerApi, createPlan) {
       async self() { return { overlayId: 'preview-overlay', ...overlaySize, visibilityPolicy: overlayVisibility }; },
       async postMessage(message) {
         const {type,requestId,sessionId}=message;
+        if(type==='manualCompress')window.emitOverlay({type,requestId,sessionId,status:'unavailable'});
         if(type==='sessionList')window.emitOverlay({type,requestId,ok:true,threshold:config.nativeCompactInterval,sessions:demoSessions});
         if(type==='sessionSelect'){
           const ok=demoSessions.some(s=>s.sessionId===sessionId);

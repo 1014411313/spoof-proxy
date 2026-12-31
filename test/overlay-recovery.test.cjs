@@ -28,6 +28,13 @@ async function overlay(getSession, postTitle) {
       self: async () => ({ overlayId: 'test', width: 48, height: 48 }),
       onMessage(fn) { receive = fn; }, resize: async (w,h) => { sizes.push([w,h]); }, setDragRegion: async () => {},
       async postMessage(message) {
+        if (message.type==='manualCompress') {
+          sent.push([message.sessionId, message.type]);
+          actions.push(message.type);
+          receive({ ...message, status: 'sent' });
+          receive({ ...message, status: 'confirmed' });
+          return;
+        }
         if (message.type==='sessionList'||message.type==='sessionSelect') picker.push({ ...message });
         if (message.type !== 'sessionTitle') return;
         titles.push({ ...message });
@@ -35,17 +42,10 @@ async function overlay(getSession, postTitle) {
       },
     },
     events: { on(fn) { event = fn; } },
-    chat: {
-      getSession,
-      listMessages: async () => ({ messages: [], hasMore: false }),
-      getRunState: async () => ({ runId: 'run' }), waitForRun: async () => {},
-      sendMessage: async (id, text) => sent.push([id, text]),
-    },
+    chat: { getSession },
     async invoke(name, args) {
-      if (name === 'ui.getState') return readState ? readState(args.sessionId) : snapshot;
-      assert.equal(name, 'ui.compactionRun');
-      actions.push(args.action);
-      return { acquired: true };
+      assert.equal(name, 'ui.getState');
+      return readState ? readState(args.sessionId) : snapshot;
     },
   };
   vm.runInNewContext(script, {
@@ -131,7 +131,7 @@ test('浮窗切换仅向选定子会话压缩，旧列表、错会话及关闭�
   onRead(()=>({sessionId:'two',compaction}));
   receive({...picker[5],ok:true,compaction});
   await ids.manualCompress.onclick();await ids.manualCompress.onclick();
-  assert.deepEqual(sent,[['two','/compress']]);
+  assert.deepEqual(sent,[['two','manualCompress']]);
 });
 
 test('展开后按正文和标题总高自适应，详情增减及收起时不重复调整窗口', async () => {
@@ -206,7 +206,7 @@ test('提前压缩各阶段同步浮球、面板、提示和按钮，忙态撤�
     ['waitingTools', 90, '等待工具完成', '工具', '等待工具完成…', /工具完成/],
     ['handoff', 91, '正在交接进度', '交接', '正在交接进度…', /交接进度/],
     ['protecting', 95, '安全暂停', '暂停', '正在尝试安全暂停…', /确认安全/],
-    ['resuming', 3, '正在恢复任务', '恢复', '正在恢复任务…', /未完成/],
+    ['resuming', 3, '正在恢复任务', '恢复', '正在恢复任务…', /新消息/],
   ];
   for (const [state, assistantCount, label, mark, button, hint] of stages) {
     const busy = state !== 'warning';
@@ -242,16 +242,16 @@ test('提前压缩各阶段同步浮球、面板、提示和按钮，忙态撤�
 
 test('预警仍可手动二次确认，发送前若读到新忙态则不登记或发送', async () => {
   for (const state of ['warning', 'waitingTools', 'handoff', 'protecting', 'resuming']) {
-    const { ids, sent, actions, push, expand, onRead } = await overlay();
+    const { ids, sent, actions, push, expand } = await overlay();
     push('warning', { assistantCount: 85, threshold: 90 });
     await expand();
     await ids.manualCompress.onclick();
     assert.match(ids.manualCompress.textContent, /确认/);
     assert.deepEqual(sent, []);
-    onRead(sessionId => ({ compaction: { sessionId, recovery: { state, at: Date.now() } } }));
+    push(state);
     await ids.manualCompress.onclick();
-    assert.deepEqual(sent, state === 'warning' ? [['one', '/compress']] : []);
-    assert.deepEqual(actions, state === 'warning' ? ['start', 'sent', 'bind'] : []);
+    assert.deepEqual(sent, state === 'warning' ? [['one', 'manualCompress']] : []);
+    assert.deepEqual(actions, state === 'warning' ? ['manualCompress'] : []);
     assert.equal(ids.manualCompress.disabled, state !== 'warning');
     assert.equal(ids.compactionState.dataset.state, state);
   }
@@ -275,8 +275,8 @@ test('达到自动阈值时，准备和压缩阶段均不登记或发送；失�
   assert.deepEqual(sent, []);
   assert.match(ids.manualCompress.textContent, /确认/);
   await ids.manualCompress.onclick();
-  assert.deepEqual(sent, [['one', '/compress']]);
-  assert.deepEqual(actions, ['start', 'sent', 'bind']);
+  assert.deepEqual(sent, [['one', 'manualCompress']]);
+  assert.deepEqual(actions, ['manualCompress']);
 });
 
 test('恢复推送打断手动确认，旧的同会话读取不能覆盖新推送', async () => {
@@ -297,7 +297,7 @@ test('恢复推送打断手动确认，旧的同会话读取不能覆盖新推�
 });
 
 test('确认期间换会话，不能沿用前一会话的授权；发送前读到恢复中也不发', async () => {
-  const { ids, push, sent, actions, expand, onRead } = await overlay();
+  const { ids, push, sent, actions, expand } = await overlay();
   push(null);
   await expand();
   await ids.manualCompress.onclick();
@@ -305,7 +305,7 @@ test('确认期间换会话，不能沿用前一会话的授权；发送前读�
   await flush();
   await ids.manualCompress.onclick();
   assert.match(ids.manualCompress.textContent, /确认/);
-  onRead(sessionId => ({ compaction: { sessionId, recovery: { state: 'pending', message: '请等待', at: Date.now() } } }));
+  push('pending', {sessionId: 'two'});
   await ids.manualCompress.onclick();
   assert.deepEqual(sent, []);
   assert.deepEqual(actions, []);
@@ -328,8 +328,8 @@ test('展开、跨阈值、重复推送、再次展开均不自动登记或发�
   await ids.manualCompress.onclick();
   assert.deepEqual(sent, []);
   await ids.manualCompress.onclick();
-  assert.deepEqual(sent, [['one', '/compress']]);
-  assert.deepEqual(actions, ['start', 'sent', 'bind']);
+  assert.deepEqual(sent, [['one', 'manualCompress']]);
+  assert.deepEqual(actions, ['manualCompress']);
 });
 
 test('助手消息独立于成功任务、请求和调用，压缩后未知不显示零或沿用过期读取', async () => {

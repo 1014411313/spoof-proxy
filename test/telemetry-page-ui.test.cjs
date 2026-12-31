@@ -74,7 +74,7 @@ test('期间成功率排除 incomplete，零已完成与未知计数不伪造百
   assert.doesNotMatch(script, /succeeded\/total\*100/);
 });
 
-test('请求搜索和错误筛选使用真实状态；折叠与截断只接受布尔真值', () => {
+test('请求搜索和错误筛选使用真实状态', () => {
   const context = vm.createContext({
     telemetryRecordSearchText: record => [record.method, record.endpoint, record.modelId, record.targetIp].join(' ').toLowerCase(),
   });
@@ -86,28 +86,24 @@ test('请求搜索和错误筛选使用真实状态；折叠与截断只接受�
   const failed = { ...ok, outcome: 'failed' };
   assert.equal(context.telemetryRecentMatches(failed, 'errors', ''), true);
   assert.equal(context.telemetryRecentMatches(incomplete, 'errors', ''), false, '未完成不得冒充错误');
-  assert.equal(context.telemetryRecentMatches(ok, 'compact', ''), false);
-  assert.equal(context.telemetryRecentMatches({ ...ok, compacted: 'true' }, 'compact', ''), false);
-  assert.equal(context.telemetryRecentMatches({ ...ok, compacted: true }, 'compact', ''), true);
-  assert.equal(context.telemetryRecentMatches({ ...ok, trimmed: true }, 'trim', 'model-a'), true);
-  assert.match(telemetry, /data-telemetry-filter="compact"[^>]*hidden/);
-  assert.match(telemetry, /data-telemetry-filter="trim"[^>]*hidden/);
+  assert.equal(context.telemetryRecentMatches(ok, 'all', 'model-a'), true);
+  assert.equal(context.telemetryRecentMatches(ok, 'all', 'other'), false);
+  assert.doesNotMatch(telemetry, /data-telemetry-filter="(?:compact|trim)"/);
+  assert.doesNotMatch(script, /上下文处理|工具已截断|历史已折叠/);
 });
 
-test('无布尔字段时隐藏附件不支持的筛选并回到全部，不假报筛选结果', () => {
-  const buttons = ['all', 'errors', 'compact', 'trim'].map(filter => ({
-    dataset: { telemetryFilter: filter }, hidden: false,
-    classList: { toggle() {} }, setAttribute() {},
+test('请求记录仅保留全部和错误筛选，选中状态随点击更新', () => {
+  const buttons = ['all', 'errors'].map(filter => ({
+    dataset: { telemetryFilter: filter }, classList: { toggle() {} },
+    setAttribute(key, value) { this[key] = value; },
   }));
-  const context = vm.createContext({ document: { querySelectorAll: () => buttons }, telemetryRecentFilter: 'compact', Object });
-  loadFunction(context, 'telemetrySyncFilterCapabilities');
-  context.telemetrySyncFilterCapabilities([{ outcome: 'succeeded' }]);
-  assert.equal(buttons.find(button => button.dataset.telemetryFilter === 'compact').hidden, true);
-  assert.equal(buttons.find(button => button.dataset.telemetryFilter === 'trim').hidden, true);
-  assert.equal(context.telemetryRecentFilter, 'all');
-  context.telemetrySyncFilterCapabilities([{ compacted: false, trimmed: true }]);
-  assert.equal(buttons.find(button => button.dataset.telemetryFilter === 'compact').hidden, false);
-  assert.equal(buttons.find(button => button.dataset.telemetryFilter === 'trim').hidden, false);
+  const context = vm.createContext({ document: { querySelectorAll: () => buttons }, telemetryRecentFilter: 'errors' });
+  loadFunction(context, 'telemetrySyncFilters');
+  context.telemetrySyncFilters();
+  assert.deepEqual(buttons.map(b => b['aria-pressed']), ['false', 'true']);
+  context.telemetryRecentFilter = 'all';
+  context.telemetrySyncFilters();
+  assert.deepEqual(buttons.map(b => b['aria-pressed']), ['true', 'false']);
 });
 
 test('小时和日趋势遇到未观测值断线，不生成替代示例点', () => {

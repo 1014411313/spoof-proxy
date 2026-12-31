@@ -578,6 +578,14 @@ test('runtime telemetry parses local fixture usage while preserving responses an
     const recent = query.recent.find((entry) => entry.modelId === body.model);
     assert.equal(recent?.modelId, 'fixture-responses-json');
     assert.equal(recent?.responseModelId, 'upstream-responses-json');
+    const home = (await rt.call('ui.getState')).stats.recent[0];
+    assert.equal(home.modelId, recent.modelId);
+    assert.equal(home.actualModel, recent.responseModelId);
+    assert.equal(home.tokens, 15);
+    assert.equal(home.upstreamProtocol, 'responses');
+    assert.equal(home.connection, 'direct');
+    assert.ok(Number.isFinite(home.ms));
+    assertNoLeak(JSON.stringify(home), QUERY_SENTINEL);
   });
 
   await t.test('Responses SSE parses only response.completed and preserves all stream bytes and flags', async () => {
@@ -595,6 +603,10 @@ test('runtime telemetry parses local fixture usage while preserving responses an
     assert.equal(row.complete, true);
     assert.equal(row.modelId, 'fixture-responses-sse');
     assert.equal(row.responseModelId, 'upstream-responses-sse');
+    const home = (await rt.call('ui.getState')).stats.recent[0];
+    assert.equal(home.modelId, body.model);
+    assert.equal(home.tokens, 15);
+    assert.equal(home.outcome, 'success');
     const group = modelGroup(query, body.model);
     assertKnown(group, 'inputTokens', 11);
     assertKnown(group, 'outputTokens', 4);
@@ -612,6 +624,10 @@ test('runtime telemetry parses local fixture usage while preserving responses an
     assert.ok(row);
     assert.equal(row.outcome, 'incomplete');
     assert.equal(row.complete, false);
+    const home = (await rt.call('ui.getState')).stats.recent[0];
+    assert.equal(home.outcome, 'incomplete');
+    assert.equal(home.tokens, undefined);
+    assert.equal(home.modelId, body.model);
     const group = modelGroup(query, body.model);
     assertUnknown(group, 'inputTokens');
     assertUnknown(group, 'outputTokens');

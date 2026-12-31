@@ -332,10 +332,8 @@ async function refreshSessionTitle(sessionId){
     if(result?.ok===false)receiveSessionTitle({sessionId,requestId});
   }catch(_){receiveSessionTitle({sessionId,requestId});}
 }
-let lastDrawRequests=null,manualOperationLease=null,manualOperationState=null,manualStateCheckRunning=false,manualConfirmUntil=0;
-let sessionStatePromise=null, activePage=false, seenCompactionEvents=[];
-const AUTO_LEASE_KEY='spoof-proxy.overlay.native-compact.v2.lease';
-const AUTO_LEASE_MS=2*60*1000;
+let lastDrawRequests=null,manualRequest=null,manualConfirmUntil=0;
+let sessionStatePromise=null, activePage=false;
 function knownCount(value){return typeof value==='number'&&Number.isFinite(value)&&value>=0?value:null;}
 function displayCount(value){const count=knownCount(value);return count===null?'—':Math.round(count).toLocaleString('en-US');}
 function draw(){
@@ -414,7 +412,7 @@ const recoveryLabels={
   preparing:{label:'准备压缩',mark:'准备',busyText:'正在准备压缩…'},
   pending:{label:'压缩中',mark:'压缩',busyText:'正在压缩…'},
   retrying:{label:'自动重试',mark:'重试',busyText:'等待自动重试…'},
-  resuming:{label:'正在恢复任务',mark:'恢复',busyText:'正在恢复任务…',hint:'压缩已确认，正在续接未完成的任务。'},
+  resuming:{label:'正在恢复任务',mark:'恢复',busyText:'正在恢复任务…',hint:'压缩已确认，正在检查是否有新消息。'},
   continued:{label:'已发送继续',mark:'已续'},
   unconfirmed:{label:'未自动续接',mark:'待续'},
   failed:{label:'恢复失败',mark:'失败'}
@@ -514,14 +512,69 @@ async function restore(size){const open=(Number(size.width)||0)>200||(Number(siz
 $('collapsed').onclick=expand;
 $('collapsed').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();expand();}};
 $('collapse').onclick=collapse;
+const manualFeedback={
+  sent:'宿主已接收 /compress，正在等待压缩结果。',
+  confirmed:'手动压缩已完成。',
+  interrupted:'手动压缩已取消或失败，请检查会话。',
+  rejected:'宿主未接收 /compress，请打开聊天页后重试。',
+  busy:'已有压缩任务或正在交接，本次未重复发送。',
+  stale:'会话已切换，未发送命令。请重新选择会话。',
+  unavailable:'无法登记压缩，本次未发送。请检查插件运行状态。',
+  unknown:'尚未确认宿主是否接收，请先查看会话，避免重复发送。',
+  timeout:'仍未确认压缩结果，请查看会话。'
+};
+function receiveManualCompression({sessionId,requestId,status}){
+  const pending=manualRequest;
+  if(!pending||pending.requestId!==requestId||sessionId!==activeSessionId||!Object.hasOwn(manualFeedback,status))return;
+  clearTimeout(pending.timer);
+  $('actionStatus').textContent=manualFeedback[status];
+  if(status==='confirmed'&&state.compaction?.sessionId===sessionId&&state.compaction.recovery?.state==='failed'){
+    state.compaction={...state.compaction,recovery:null};
+  }
+  if(status==='sent'||status==='unknown'){
+    pending.timer=setTimeout(()=>receiveManualCompression({sessionId,requestId,status:'timeout'}),600000);
+  }else{
+    compressing=false;
+    manualRequest=null;
+  }
+  draw();
+}
+async function manualCompress(){
+  if(compressing||$('manualCompress').disabled||!activeSessionId)return;
+  const now=Date.now();
+  if(!manualConfirmUntil||now>=manualConfirmUntil){
+    manualConfirmUntil=now+3000;
+    $('actionStatus').textContent='3 秒内再次点击才会发送压缩命令；超时不发送。';
+    draw();
+    setTimeout(()=>{
+      if(manualConfirmUntil&&Date.now()>=manualConfirmUntil){
+        manualConfirmUntil=0;
+        $('actionStatus').textContent='未确认，已取消。';
+        draw();
+      }
+    },3100);
+    return;
+  }
+  manualConfirmUntil=0;
+  const sessionId=activeSessionId,requestId='manual-'+now.toString(36)+'-'+Math.random().toString(36).slice(2,10);
+  const request={type:'manualCompress',sessionId,requestId};
+  manualRequest={requestId,timer:setTimeout(()=>receiveManualCompression({...request,status:'unknown'}),30000)};
+  compressing=true;
+  $('actionStatus').textContent='正在请求后台发送 /compress…';
+  draw();
+  try{
+    await aicode.overlay.postMessage(request);
+  }catch(_){receiveManualCompression({...request,status:'unknown'});}
+}
 $('manualCompress').onclick=manualCompress;
 $('sessionTrigger').onclick=()=>requestPicker();
 $('returnMain').onclick=()=>{if(returnTarget)requestPicker(returnTarget);};
 $('pickerRefresh').onclick=()=>requestPicker();
 $('pickerBack').onclick=()=>{if(!pickerPending?.target)showPicker(false);};
 $('sessionPicker').onkeydown=event=>{if(event.key==='Escape')$('pickerBack').onclick();};
-if(aicode.events?.on)aicode.events.on(event=>{if(event?.name==='agent.compaction')rememberCompactionEvent(event);if(event?.name==='chat.run.started'&&event.payload?.scope!=='subagent'&&event.scope!=='subagent'){const sessionId=event?.payload?.sessionId||event?.sessionId;if(typeof sessionId==='string'&&sessionId)void onProxyStatus({sessionId});}if(event?.name==='proxy.status.changed'&&event.payload)void onProxyStatus(event.payload);});
+if(aicode.events?.on)aicode.events.on(event=>{if(event?.name==='chat.run.started'&&event.payload?.scope!=='subagent'&&event.scope!=='subagent'){const sessionId=event?.payload?.sessionId||event?.sessionId;if(typeof sessionId==='string'&&sessionId)void onProxyStatus({sessionId});}if(event?.name==='proxy.status.changed'&&event.payload)void onProxyStatus(event.payload);});
 aicode.overlay.onMessage(message=>{
+  if(message.type==='manualCompress'){receiveManualCompression(message);return;}
   if(message.type==='sessionList'||message.type==='sessionSelect'){receivePicker(message);return;}
   if(message.type==='sessionTitle'){receiveSessionTitle(message);return;}
   if(message.type==='state'){void onProxyStatus(message.payload);return;}
@@ -536,29 +589,12 @@ aicode.overlay.onMessage(message=>{
     void applyDragRegion();draw();return;
   }
   if(message.type==='appState'){void applyDragRegion();return;}if(expanded)return;if(message.type==='click'){expand();return;}if(message.type==='dragStart'){press={at:Date.now(),x:Number(message.x)||0,y:Number(message.y)||0};return;}if(message.type==='dragEnd'){const started=press;press=null;if(started&&Date.now()-started.at<600&&Math.abs((Number(message.x)||0)-started.x)+Math.abs((Number(message.y)||0)-started.y)<8)expand();}});
-function messagesOf(result){if(Array.isArray(result))return result;if(result&&typeof result==='object'&&(Array.isArray(result.messages)||Array.isArray(result.items)))return result.messages||result.items;return null;}
-function rememberCompactionEvent(event){const payload=event?.payload||{};const sessionId=event?.sessionId||payload.sessionId||payload.session?.id;const at=event?.createdAt||event?.timestamp||payload.createdAt||payload.timestamp||Date.now();if(typeof sessionId!=='string'||!sessionId)return;seenCompactionEvents.push({sessionId,at:Number.isFinite(Number(at))?Number(at):Date.parse(at),event});if(seenCompactionEvents.length>32)seenCompactionEvents.shift();}
-function eventConfirms(sessionId,startedAt){return seenCompactionEvents.some(item=>item.sessionId===sessionId&&Number.isFinite(item.at)&&item.at>startedAt);}
-async function currentSessionId(){if(typeof activeSessionId==='string'&&activeSessionId)return activeSessionId;if(typeof state.sessionId==='string'&&state.sessionId)return state.sessionId;const id=state.compaction?.sessionId;return typeof id==='string'&&id?id:null;}
 async function getSessionState(sessionId){if(typeof aicode.invoke!=='function')throw new Error('页面桥不支持 ui.getState');const result=await aicode.invoke('ui.getState',{sessionId});if(!result||result.compaction?.sessionId!==sessionId||(result.sessionId&&result.sessionId!==sessionId))throw new Error('未取得同会话状态');return result;}
-function acquireAutoLease(){const now=Date.now();const owner=now.toString(36)+'-'+Math.random().toString(36).slice(2,10);try{const previous=JSON.parse(localStorage.getItem(AUTO_LEASE_KEY)||'null');if(previous&&previous.owner!==owner&&Number(previous.expiresAt)>now)return null;const lease={owner,expiresAt:now+AUTO_LEASE_MS};localStorage.setItem(AUTO_LEASE_KEY,JSON.stringify(lease));const verified=JSON.parse(localStorage.getItem(AUTO_LEASE_KEY)||'null');return verified?.owner===owner&&Number(verified.expiresAt)>Date.now()?lease:null;}catch(_){return null;}}
-function releaseAutoLease(lease){if(!lease)return;try{const current=JSON.parse(localStorage.getItem(AUTO_LEASE_KEY)||'null');if(current?.owner===lease.owner)localStorage.removeItem(AUTO_LEASE_KEY);}catch(_) {}}
-async function beginCompression(sessionId,operationId){if(activeSessionId!==sessionId||recoveryBusy(recoveryOf(state.compaction,sessionId)))throw Object.assign(new Error('会话状态已变化，本次未发送命令'),{delivery:'not_sent'});const lease=acquireAutoLease();if(!lease){const error=new Error('另一页面正在处理压缩，本次未发送命令');error.delivery='not_sent';throw error;}let registered;try{registered=await aicode.invoke('ui.compactionRun',{action:'start',sessionId,operationId});}catch(error){error.compactionLease=lease;error.delivery='not_sent';throw error;}if(!registered?.acquired){releaseAutoLease(lease);const error=new Error('运行时已有待确认压缩，本次未发送命令');error.delivery='not_sent';throw error;}if(activeSessionId!==sessionId||recoveryBusy(recoveryOf(state.compaction,sessionId)))throw Object.assign(new Error('会话状态已变化，本次未发送命令'),{delivery:'not_sent',compactionLease:lease});return lease;}
-function isDefinitelyNotSent(error){const code=error?.code??error?.data?.code??error?.cause?.code;return code==='CHAT_UI_UNAVAILABLE'||code==='CHAT_BUSY';}
-async function sendCompressionCommand(sessionId,operationId){let enqueued=false;try{await aicode.chat.sendMessage(sessionId,'/compress');enqueued=true;if(manualOperationState?.sessionId===sessionId&&manualOperationState?.operationId===operationId)manualOperationState.delivery='sent';const sent=await aicode.invoke('ui.compactionRun',{action:'sent',sessionId,operationId});if(!sent?.acquired)throw new Error('压缩 run 入队登记已变化，保留防重复保护');await bindCompressionRun(sessionId,operationId);return 'sent';}catch(error){error.delivery=enqueued?'unknown':isDefinitelyNotSent(error)?'not_sent':'unknown';throw error;}}
-async function cancelCompressionRun(sessionId,operationId,delivery){return aicode.invoke('ui.compactionRun',{action:'cancel',sessionId,operationId,delivery});}
-function compressionRunReleased(result){return result?.status==='released'&&result.released===true||result?.status==='not_running'&&result.released===false&&result.retained===false;}
-function releaseManualOperation(operationId){const operation=manualOperationState;if(!operation||operation.operationId!==operationId)return false;releaseAutoLease(operation.lease||manualOperationLease);if(manualOperationState===operation){manualOperationLease=null;manualOperationState=null;compressing=false;}return true;}
-function scheduleManualStateCheck(operationId){if(typeof setTimeout!=='function'||!manualOperationState||manualOperationState.operationId!==operationId)return;setTimeout(()=>{void checkManualOperationState(operationId);},2000);}
-async function checkManualOperationState(operationId){if(manualStateCheckRunning||!manualOperationState||manualOperationState.operationId!==operationId)return;const operation=manualOperationState;if(operation.delivery!=='sent'||typeof aicode.chat?.getRunState!=='function'){scheduleManualStateCheck(operationId);return;}manualStateCheckRunning=true;try{const runState=await aicode.chat.getRunState(operation.sessionId);if(runStateConfirmsStopped(runState,operation)){releaseManualOperation(operationId);draw();return;}}catch(_){}finally{manualStateCheckRunning=false;}scheduleManualStateCheck(operationId);}
-async function finishManualFailure(error,operationLease){const operation=manualOperationState;const sessionId=operation?.sessionId;const operationId=operation?.operationId;const delivery=error?.delivery||operation?.delivery||'unknown';if(!operationId){releaseAutoLease(operationLease||error?.compactionLease);compressing=false;return true;}if(error?.compactionLease&&!manualOperationLease)manualOperationLease=error.compactionLease;if(error?.compactionLease&&operation)operation.lease=error.compactionLease;if(delivery==='not_sent'){try{const result=await cancelCompressionRun(sessionId,operationId,'not_sent');if(compressionRunReleased(result)){releaseManualOperation(operationId);return true;}}catch(_){}return false;}if(operation){try{const runState=await aicode.chat.getRunState(sessionId);if(runStateConfirmsStopped(runState,operation)){releaseManualOperation(operationId);return true;}}catch(_){}}return false;}
-function runIdOf(runState){return runState?.run?.runId||runState?.run?.id||runState?.runId||runState?.id||null;}
-async function bindCompressionRun(sessionId,operationId){const runState=await aicode.chat.getRunState(sessionId);const runId=runIdOf(runState);if(typeof runId==='string'&&runId){const bound=await aicode.invoke('ui.compactionRun',{action:'bind',sessionId,operationId,runId});if(!bound?.acquired)throw new Error('压缩 run 登记已变化，停止本次后续确认');if(manualOperationState?.sessionId===sessionId&&manualOperationState?.operationId===operationId)manualOperationState.runId=runId;}}
 async function refreshSessionState(){
   if(!activePage||!activeSessionId)return;
   const sessionId=activeSessionId;
   void refreshSessionTitle(sessionId);
-  if(sessionStatePromise)return;
+  if(sessionStatePromise||typeof aicode.invoke!=='function')return;
   const previous=state.compaction;
   const request=getSessionState(sessionId);
   sessionStatePromise=request;
@@ -586,6 +622,9 @@ async function onProxyStatus(payload){
     sessionTitle='';
     titleRefreshAt=0;
     manualConfirmUntil=0;
+    clearTimeout(manualRequest?.timer);
+    manualRequest=null;
+    compressing=false;
     $('actionStatus').textContent='';
     $('sessionDetails').open=false;
     sessionStatePromise=null;
@@ -600,18 +639,6 @@ async function onProxyStatus(payload){
     else await refreshSessionState();
   }
 }
-function messageText(value){if(typeof value==='string')return value;if(Array.isArray(value))return value.map(item=>messageText(item?.text??item?.content??item)).filter(Boolean).join('');if(value&&typeof value==='object')return messageText(value.text??value.content??value.value??'');return '';}
-function markerOf(message,startedAt,sessionId){if(!message||typeof message!=='object'||typeof message.id!=='string')return null;if(message.sessionId&&message.sessionId!==sessionId)return null;const at=messageTimestamp(message);if(!Number.isFinite(at)||at<=startedAt)return null;const type=String(message.type||message.event||message.name||'').toLowerCase();if(message.compacted!==true&&type!=='agent.compaction')return null;const source=message.payload||message.data||message;const summary=messageText(source.summary??source.continuation??source.handoff??source.materials??source.content??source.text);const runId=message.runId||message.run_id||source.runId||source.run_id;return {message,sessionId,summary:summary.trim(),at,runId:typeof runId==='string'?runId:null};}
-function confirmedRunId(session){return session?.compaction?.lastConfirmedRunId||null;}
-function latestRunId(session){return session?.compaction?.lastRunId||null;}
-function newConfirmedRun(session,baselineRunId){const runId=confirmedRunId(session);return typeof runId==='string'&&runId.length>0&&runId!==baselineRunId&&latestRunId(session)===runId?runId:null;}
-function runIsRunning(runState){return runState?.running===true||runState?.isRunning===true||['running','in_progress','pending'].includes(String(runState?.status||'').toLowerCase());}
-function runStateConfirmsStopped(runState,operation){if(!runState||typeof runState!=='object')return false;const runId=runIdOf(runState),terminal=['completed','complete','finished','done','success','failed','error','cancelled','canceled','idle'].includes(String(runState.status||'').toLowerCase());if(typeof runId!=='string'||!runId)return false;if(operation?.runId?runId!==operation.runId:!operation?.baselineRunId||runId===operation.baselineRunId)return false;if(runIsRunning(runState))return false;if(runState.running===false||runState.isRunning===false)return true;return terminal;}
-async function listRecentMessages(sessionId,after){const result=await aicode.chat.listMessages(sessionId,after===undefined?{limit:200}:{limit:200,after});const messages=messagesOf(result);if(!messages)throw new Error('消息列表结构无法判定');const complete=after!==undefined&&result?.hasMore===false;return {messages,complete};}
-function messageTimestamp(message){const value=message?.createdAt??message?.created_at??message?.timestamp;if(typeof value!=='string'&&typeof value!=='number')return NaN;if(typeof value==='number')return value<1e12?value*1000:value;return Date.parse(value);}
-async function selectSession(){const current=await currentSessionId();if(current)return current;throw new Error('悬浮窗没有当前会话 ID。请从聊天标题菜单打开聚流设置以绑定当前会话，或等待当前会话下一轮开始。');}
-async function performManualCompress(){if(compressing)return;let operationLease=null;compressing=true;$('actionStatus').textContent='正在查找会话…';draw();try{const sessionId=await selectSession();const operationId=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);const baseline=await listRecentMessages(sessionId);const baselineMessages=baseline.messages;const baselineIds=new Set(baselineMessages.filter(message=>message&&typeof message.id==='string').map(message=>message.id));const baselineState=await getSessionState(sessionId);if(baselineState.compaction?.recovery&&recoveryBusy(recoveryOf(baselineState.compaction,sessionId))){if(sessionId===activeSessionId)state.compaction=baselineState.compaction;compressing=false;$('actionStatus').textContent='';return;}const baselineRunId=confirmedRunId(baselineState);const baselineRunIdAtStart=runIdOf(await aicode.chat.getRunState(sessionId));const startedAt=Date.now();manualOperationState={sessionId,operationId,startedAt,baselineRunId:baselineRunIdAtStart,delivery:'not_sent'};operationLease=await beginCompression(sessionId,operationId);manualOperationLease=operationLease;manualOperationState.lease=operationLease;manualOperationState.delivery='unknown';$('actionStatus').textContent='正在发送压缩命令…';await sendCompressionCommand(sessionId,operationId);$('actionStatus').textContent='已发送压缩命令，正在等待结果；发送成功不代表压缩完成。';manualOperationState.delivery='sent';const sentAt=Date.now();await aicode.chat.waitForRun(sessionId);const after=await listRecentMessages(sessionId,sentAt);const previous=state.compaction;const afterState=await getSessionState(sessionId);if(sessionId===activeSessionId&&state.compaction===previous)state.compaction=afterState.compaction;const runId=newConfirmedRun(afterState,baselineRunId);const markers=after.messages.filter(message=>message&&typeof message.id==='string'&&!baselineIds.has(message.id)).map(message=>markerOf(message,startedAt,sessionId)).filter(Boolean);const marker=markers.length===1?markers[0]:null;const manualConfirmed=after.complete&&!!runId&&!!marker&&marker.sessionId===sessionId&&marker.runId===runId&&!!marker.summary;const hostEventObserved=eventConfirms(sessionId,startedAt)||!!runId;if(sessionId===activeSessionId)$('actionStatus').textContent=manualConfirmed?'手动压缩成功，已确认本次摘要。':hostEventObserved?'已收到压缩通知，本次摘要尚未确认。':'手动压缩结果尚未确认，请检查会话。';releaseManualOperation(operationId);}catch(error){const message=String(error?.message||error);$('actionStatus').textContent=message.includes('没有当前会话 ID')?'没有当前会话：请从聊天标题菜单打开聚流设置绑定会话，或等待当前会话下一轮开始':'本次压缩结果未确认，请查看运行日志。';const released=await finishManualFailure(error,operationLease);if(!released)$('actionStatus').textContent+='；结果未明或运行仍在进行，已保留操作锁，确认运行结束前不能重试。';}finally{draw();}}
-async function manualCompress(){if(compressing||$('manualCompress').disabled)return;const now=Date.now();if(now>manualConfirmUntil){manualConfirmUntil=now+3000;$('manualCompress').textContent='确认压缩？';$('actionStatus').textContent='3 秒内再次点击才会发送压缩命令；超时不发送。';draw();setTimeout(()=>{if(!compressing&&manualConfirmUntil&&Date.now()>=manualConfirmUntil){manualConfirmUntil=0;$('manualCompress').textContent='压缩当前会话';$('actionStatus').textContent='未确认，已取消。';draw();}},3100);return;}manualConfirmUntil=0;$('manualCompress').textContent='压缩当前会话';let timer=null;try{await Promise.race([performManualCompress(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('manual_compress_timeout')),60000);})]);}catch(error){const message=String(error?.message||error);$('actionStatus').textContent=message.includes('没有当前会话 ID')?'没有当前会话：请从聊天标题菜单打开聚流设置绑定会话，或等待当前会话下一轮开始':message.includes('manual_compress_timeout')?'等待超时；底层操作仍未决，确认结束前不会允许再次压缩':'压缩结果未确认，请查看运行日志。';if(message.includes('manual_compress_timeout')&&manualOperationState?.operationId)scheduleManualStateCheck(manualOperationState.operationId);}finally{if(timer)clearTimeout(timer);$('manualCompress').textContent='压缩当前会话';draw();}}
 (async()=>{try{const self=await aicode.overlay.self();overlayId=self.overlayId;await restore(self);await aicode.overlay.postMessage({type:'ready',overlayId});}catch(error){$('title').textContent='无法读取状态';}})();
 </script>
 </body>

@@ -115,7 +115,7 @@ test('分布使用附件 provider-row 序号、输入输出和请求，breakdown
   assert.match(bind, /telemetryRenderBreakdown\(\)/);
 });
 
-test('请求主行三列，展开恰好六个真实信息格，不把全部字段塞入主详情', () => {
+test('请求主行三列，展开五项详情，技术字段单独查看', () => {
   const recent = functionSource('telemetryRenderRecent');
   for (const token of ["'request-light'", "'request-text'", "'request-meta'"]) assert.ok(recent.includes(token), `请求主行缺少 ${token}`);
   assert.doesNotMatch(recent, /telemetry-record-latency/, '总耗时应归入 request-meta，不另起第四行');
@@ -123,14 +123,14 @@ test('请求主行三列，展开恰好六个真实信息格，不把全部字�
   const details = functionSource('telemetryRecordDetails');
   assert.ok(details.includes("'request-detail'"), '展开区必须使用附件 request-detail');
   const fields = [
-    '供应商 / 模型', '结果 / 总耗时', 'Token 用量', '连接方式', '上下文处理', 'API 协议',
+    '供应商 / 模型', '结果 / 总耗时', 'Token 用量', '连接方式', 'API 协议',
   ];
-  for (const field of fields) assert.ok(details.includes(field), `六格详情缺少 ${field}`);
+  for (const field of fields) assert.ok(details.includes(field), `请求详情缺少 ${field}`);
   for (const stale of ['收到响应头', '首个响应字节', '缓存读取 Token', '缓存写入 Token', '响应 Content-Type 类别']) {
     assert.ok(!details.includes(stale), `${stale} 应移入次级技术详情`);
   }
-  assert.match(details, /record\?\.compacted === true/);
-  assert.match(details, /record\?\.trimmed === true/);
+  assert.doesNotMatch(details, /compacted|trimmed|折叠|截断|上下文处理/);
+  assert.equal(details.match(/\badd\('/g).length, 5);
   assert.match(details, /record\?\.upstreamProtocol/);
   assert.doesNotMatch(details, /includes\(['"]responses['"]\)\?'Responses'/, '协议不能从路径硬猜');
 });

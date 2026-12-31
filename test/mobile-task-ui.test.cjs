@@ -387,7 +387,7 @@ test('自动压缩共享触发值按助手消息显示、保存并保留旧配�
   assert.match(advanced, /id="nativeCompactInterval" min="1" max="1000" value="90"/);
   assert.match(advanced, /aria-describedby="compactIntervalHint"/);
   assert.match(advanced, /85 条时提醒.*90 条.*等工具完成后请助手交接进度并暂停.*95 条.*确认安全后才尝试停止任务/);
-  assert.match(advanced, /确认压缩成功后.*只续接未完成的任务.*正常结束不补发「继续」.*超限时仍会尝试恢复/);
+  assert.match(advanced, /自动压缩成功后.*原会话发送一次「继续」.*任务已完成.*等待你选择.*手动压缩不发送/);
   assert.match(advanced, /data-go="providers"/);
   assert.match(advanced, /关闭自动压缩后.*手动压缩/);
   const {context} = makeHarness();
@@ -698,7 +698,7 @@ test('模型来源按钮走 testProvider 的 change 流程，目录筛选只改�
   assert.equal(vm.runInContext('catalog.models.length', context), 2, '列表只保留当前供应商上游返回的字符串模型 id');
 });
 
-test('Home 最近请求严格取前三条，安全显示真实耗时并可展开六格详情', () => {
+test('首页最近请求取前三条，展示真实模型、结果、耗时和用量', () => {
   const { context, document } = makeHarness();
   const recent = [
     { id: 'request-ok', ts: 1735689600000, ms: 81, upstreamStatus: 200, providerId: 'provider-ok', model: 'model-a', method: 'POST', url: '/v1/responses?token=never-render-this', upstreamProtocol: 'responses' },
@@ -711,6 +711,7 @@ test('Home 最近请求严格取前三条，安全显示真实耗时并可展开
   context.telemetryElapsed = value => Number.isFinite(value) && value >= 0 ? value + ' ms' : '未知';
   context.telemetryCount = String;
   addFunction(context, 'homeRequestKey');
+  addFunction(context, 'telemetryStatusParts');
   addFunction(context, 'telemetryReadMetric');
   addFunction(context, 'homeRequestUsage');
   addFunction(context, 'homeRequestDetail');
@@ -733,18 +734,25 @@ test('Home 最近请求严格取前三条，安全显示真实耗时并可展开
   assert.equal(feed.children[0].getAttribute('aria-expanded'), 'true');
   const detail = feed.children[0].querySelector('.request-detail');
   assert.ok(detail, '点击请求行应展开附件 request-detail');
-  assert.equal(detail.children.length, 6, '主详情严格为六格');
+  assert.equal(detail.children.length, 5);
   assert.match(detail.textContent, /真实供应商/);
   assert.match(detail.textContent, /Responses|responses/);
 
   feed.children[2].onclick();
   const contextDetail = feed.children[2].querySelector('.request-detail');
-  assert.equal(contextDetail.children.length, 6);
-  assert.match(contextDetail.textContent, /历史折叠 true/);
-  assert.match(contextDetail.textContent, /工具截断/);
+  assert.equal(contextDetail.children.length, 5);
+  assert.doesNotMatch(contextDetail.textContent, /折叠|截断|上下文处理/);
   assert.match(contextDetail.textContent, /Token 用量/);
   assert.match(contextDetail.textContent, /未知/);
 
+  for (const [outcome, label] of [['aborted', '已取消'], ['incomplete', '未完成']]) {
+    recent[0] = { id: 'example-' + outcome, modelId: 'model-a', outcome, upstreamStatus: 200, connection: 'direct', ms: 50 };
+    context.renderHomeRecent();
+    const row = feed.children[0];
+    assert.ok(row.querySelector('.request-meta').textContent.includes(label));
+    row.onclick();
+    assert.match(row.querySelector('.request-detail').textContent, /直连/);
+  }
   for (const [usage, expected] of [
     [{ tokens: 0 }, '0 Token'],
     [{ usage: { totalTokens: { known: true, tokens: 0 } } }, '0 Token'],
