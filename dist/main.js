@@ -19,7 +19,9 @@ const readline = require('readline');
 const { Readable } = require('stream');
 const providers = require('./providers');
 const compact = require('./compact');
-const { createSiteAccounts } = require('./site-accounts');
+const codexIdentity = require('./codex-identity');
+const codexBody = require('./codex-body');
+const turnGuard = require('./turn-guard');
 const { redact } = require('./redact');
 const keyCursors = new Map();
 const { ModelCatalog } = require('./models');
@@ -44,7 +46,7 @@ async function loadHostSyncedModels() {
 function aggregateModelsSignature() {
   return JSON.stringify((config.providers || []).map((provider) => ({
     id: provider.id, name: provider.name, upstream: provider.upstream, apiType: provider.apiType,
-    profile: provider.profile, tokenMode: provider.tokenMode, apiKeys: provider.apiKeys,
+    profile: provider.profile, codexVersion: provider.codexVersion, tokenMode: provider.tokenMode, apiKeys: provider.apiKeys,
     proxy: provider.proxy, extraHeaders: provider.extraHeaders, stripStainless: provider.stripStainless,
   })));
 }
@@ -276,6 +278,49 @@ function toChineseError(err) {
   return '请求失败，请重试';
 }
 
+function lastIncompleteReasonFor(parsedTelemetry, observer, transportComplete) {
+  if (!transportComplete) return 'transport_incomplete';
+  if (parsedTelemetry && parsedTelemetry.protocolComplete === false) {
+    const trace = observer.trace || {};
+    if (trace.oversizedEvents > 0) return 'event_oversized';
+    if (trace.events === 0) return 'no_sse_events';
+    return 'missing_terminal_event';
+  }
+  return 'incomplete';
+}
+
+let lastIncompleteLogAt = 0;
+let lastIncompleteLogReason = '';
+function recordIncompleteOutcome(info) {
+  const reason = String(info.reason || 'incomplete');
+  stats.incompleteReasons = stats.incompleteReasons || {};
+  stats.incompleteReasons[reason] = (stats.incompleteReasons[reason] || 0) + 1;
+  stats.lastIncomplete = {
+    at: new Date().toISOString(),
+    reason,
+    url: String(info.url || '').split('?')[0],
+    providerId: info.providerId || null,
+    status: info.statusCode ?? null,
+    contentType: info.contentType || null,
+    stream: !!info.isSse,
+    protocolComplete: info.protocolComplete === undefined ? null : info.protocolComplete,
+    events: info.trace?.events ?? null,
+    lastEventType: info.trace?.lastEventType ?? null,
+    oversizedEvents: info.trace?.oversizedEvents ?? null,
+  };
+  // 限流写运行日志：同一原因 30 秒最多一条，避免刷爆 100 条环形日志
+  const now = Date.now();
+  if (reason !== lastIncompleteLogReason || now - lastIncompleteLogAt > 30000) {
+    lastIncompleteLogReason = reason;
+    lastIncompleteLogAt = now;
+    void recordRuntimeLog('incomplete-outcome', 'outcome=incomplete reason=' + reason + ' ' +
+      JSON.stringify({ url: stats.lastIncomplete.url, providerId: stats.lastIncomplete.providerId,
+        status: stats.lastIncomplete.status, contentType: stats.lastIncomplete.contentType,
+        events: stats.lastIncomplete.events, lastEventType: stats.lastIncomplete.lastEventType,
+        oversizedEvents: stats.lastIncomplete.oversizedEvents, protocolComplete: stats.lastIncomplete.protocolComplete }));
+  }
+}
+
 function statsForDisplay() {
   const forwardingSuccessRate = stats.forwardingOutcomes > 0 ? stats.forwarded / stats.forwardingOutcomes : null;
   return {
@@ -486,14 +531,14 @@ const configStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'conf
 const runtimeLogStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'runtime-logs.json');
 const telemetryStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'usage-ledger.json');
 const hostModelsStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'host-models.json');
-const { createTelemetry } = require('./telemetry');
+const { createTelemetry, normalizeModelId } = require('./telemetry');
 const telemetry = createTelemetry({ store: telemetryStore });
 void telemetry.load().catch(() => {});
 const compactionStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'runtime-compaction.json');
 let compactionData = { version: 1, sessions: {}, processedRuns: [], roundFloors: {} };
 let compactionLoaded = false;
 let compactionQueue = Promise.resolve();
-const compactionStatus = { state: 'unverified_disabled', sessionId: null, rounds: 0, threshold: 100, lastConfirmedAt: null };
+const compactionStatus = { state: 'unverified_disabled', sessionId: null, rounds: 0, assistantCount: null, autoCompact: null, threshold: 90, lastConfirmedAt: null };
 let runtimeLogs = [];
 let runtimeLogsLoaded = false;
 let runtimeLogQueue = Promise.resolve();
@@ -534,7 +579,7 @@ function sessionModelStatus(sessionId) {
     return {
       providerId: session.providerId,
       modelId: telemetrySafeModel(session.modelId),
-      nativeCompact: provider.nativeCompact === true,
+      nativeCompact: provider.autoCompact,
       continueInNewSession: provider.continueInNewSession === true,
       proxyCompact: provider.proxyCompact === true,
     };
@@ -547,32 +592,188 @@ function compactionDisableDetail(sessionId, session, model, rounds, threshold) {
     return '未取得会话模型登记（请求未带会话头且无唯一活跃会话）';
   }
   if (!model) return '会话模型所属供应商配置无效或已删除';
-  if (model.nativeCompact !== true) return '当前会话模型所属供应商未启用原生压缩';
-  if (!Number.isInteger(rounds) || rounds < 0) return '轮数无效（需要非负整数）';
+  if (!model.nativeCompact) return '当前连接未开启自动压缩';
+  if (!Number.isInteger(rounds) || rounds < 0) return '等待下一次完整请求统计助手消息';
   if (!Number.isInteger(threshold) || threshold < 1) return '压缩轮数阈值无效（需要正整数）';
   return null;
+}
+
+function sessionTurnStats(session) {
+  const byKey = session?.turnStats?.byKey;
+  if (!byKey || typeof byKey !== 'object' || Array.isArray(byKey)) return { current: null, items: [] };
+  const items = Object.values(byKey).filter((item) => item && typeof item === 'object' && !Array.isArray(item));
+  items.sort((a, b) => (Number(b.lastActiveAt) || 0) - (Number(a.lastActiveAt) || 0));
+  const currentKey = typeof session.turnStats.currentKey === 'string' ? session.turnStats.currentKey : null;
+  const current = currentKey && byKey[currentKey] ? byKey[currentKey] : items[0] || null;
+  return { current, items: items.slice(0, 128) };
+}
+
+function eventActor(payload) {
+  const scope = payload?.scope === 'subagent' ? 'subagent' : 'main';
+  const name = typeof payload?.agentName === 'string' && payload.agentName.trim()
+    ? payload.agentName.trim().slice(0, 120)
+    : scope === 'main' ? 'main' : 'subagent';
+  return { scope, agentName: name };
+}
+
+function statsKey(providerId, payload) {
+  const actor = eventActor(payload);
+  return JSON.stringify([providerId, actor.scope, actor.agentName]);
+}
+
+function turnStatsBucket(session, providerId, payload) {
+  if (!session.turnStats || typeof session.turnStats !== 'object' || Array.isArray(session.turnStats)) session.turnStats = { byKey: {}, currentKey: null };
+  if (!session.turnStats.byKey || typeof session.turnStats.byKey !== 'object' || Array.isArray(session.turnStats.byKey)) session.turnStats.byKey = {};
+  const key = statsKey(providerId, payload);
+  const actor = eventActor(payload);
+  const existing = session.turnStats.byKey[key];
+  const bucket = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {
+    providerId, scope: actor.scope, agentName: actor.agentName, window: 0,
+    turns: 0, successfulTurns: 0, failedTurns: 0, cancelledTurns: 0,
+    modelRequests: 0, successfulRequests: 0, failedRequests: 0, cancelledRequests: 0,
+    toolCalls: 0, successfulToolCalls: 0, failedToolCalls: 0, steps: 0, workItems: 0, totalTurns: 0, totalModelRequests: 0, totalToolCalls: 0, totalWorkItems: 0,
+  };
+  bucket.providerId = providerId;
+  bucket.scope = actor.scope;
+  bucket.agentName = actor.agentName;
+  for (const field of ['window', 'turns', 'successfulTurns', 'failedTurns', 'cancelledTurns', 'modelRequests', 'successfulRequests', 'failedRequests', 'cancelledRequests', 'toolCalls', 'successfulToolCalls', 'failedToolCalls', 'steps', 'workItems', 'totalTurns', 'totalModelRequests', 'totalToolCalls', 'totalWorkItems']) {
+    if (!Number.isFinite(bucket[field])) bucket[field] = 0;
+  }
+  bucket.lastActiveAt = Date.now();
+  session.turnStats.byKey[key] = bucket;
+  session.turnStats.currentKey = key;
+  const keys = Object.keys(session.turnStats.byKey);
+  if (keys.length > 128) {
+    const stale = keys.filter((itemKey) => itemKey !== key).sort((a, b) => (Number(session.turnStats.byKey[a]?.lastActiveAt) || 0) - (Number(session.turnStats.byKey[b]?.lastActiveAt) || 0));
+    for (const oldKey of stale.slice(0, keys.length - 128)) delete session.turnStats.byKey[oldKey];
+  }
+  return bucket;
+}
+
+function markTurnStatsEvent(session, field, eventId) {
+  if (!session.turnStats || typeof session.turnStats !== 'object' || Array.isArray(session.turnStats)) session.turnStats = { byKey: {}, currentKey: null };
+  if (typeof eventId !== 'string' || !eventId) return true;
+  if (!session.turnStats[field] || !Array.isArray(session.turnStats[field])) session.turnStats[field] = [];
+  if (session.turnStats[field].includes(eventId)) return false;
+  session.turnStats[field].push(eventId);
+  if (session.turnStats[field].length > 512) session.turnStats[field].splice(0, session.turnStats[field].length - 512);
+  return true;
+}
+
+function isCompactionWork(session, payload) {
+  if (payload?.compaction === true || payload?.isCompaction === true || payload?.type === 'compaction') return true;
+  const runId = typeof payload?.runId === 'string' ? payload.runId : null;
+  if (!runId) return !!session?.pendingCompaction;
+  return !!session?.pendingCompaction?.runId && session.pendingCompaction.runId === runId
+    || Array.isArray(session?.compactedRunIds) && session.compactedRunIds.includes(runId);
+}
+
+function countTurnEvent(payload) {
+  return mutateCompaction(() => {
+    const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length <= 256 ? payload.sessionId : null;
+    if (!sessionId) return null;
+    const session = compactionSession(sessionId);
+    if (isCompactionWork(session, payload)) return sessionId;
+    const providerId = typeof payload?.providerId === 'string' && payload.providerId ? payload.providerId : (typeof session.providerId === 'string' && session.providerId ? session.providerId : 'unknown');
+    const runId = typeof payload?.runId === 'string' && payload.runId.length <= 256 ? payload.runId : null;
+    if (!markTurnStatsEvent(session, 'processedTurnIds', runId ? statsKey(providerId, payload) + '|' + runId : null)) return sessionId;
+    const bucket = turnStatsBucket(session, providerId, payload);
+    const status = String(payload?.status || '').toLowerCase();
+    bucket.turns += 1;
+    bucket.totalTurns += 1;
+    if (status === 'success') bucket.successfulTurns += 1;
+    else if (status === 'cancelled' || status === 'canceled') bucket.cancelledTurns += 1;
+    else bucket.failedTurns += 1;
+    if (runId) session.lastObservedTurnId = runId;
+    return sessionId;
+  });
+}
+
+function countRequestEvent(payload) {
+  return mutateCompaction(() => {
+    const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length <= 256 ? payload.sessionId : null;
+    if (!sessionId) return null;
+    const session = compactionSession(sessionId);
+    if (isCompactionWork(session, payload)) return sessionId;
+    const providerId = typeof payload?.providerId === 'string' && payload.providerId ? payload.providerId : (typeof session.providerId === 'string' && session.providerId ? session.providerId : 'unknown');
+    const requestId = typeof payload?.requestId === 'string' && payload.requestId.length <= 256 ? payload.requestId : null;
+    if (!markTurnStatsEvent(session, 'processedRequestIds', requestId ? statsKey(providerId, payload) + '|' + requestId : null)) return sessionId;
+    const bucket = turnStatsBucket(session, providerId, payload);
+    const status = String(payload?.status || '').toLowerCase();
+    bucket.modelRequests += 1;
+    bucket.totalModelRequests += 1;
+    if (status === 'success' || status === 'completed' || status === 'complete') bucket.successfulRequests += 1;
+    else if (status === 'cancelled' || status === 'canceled') bucket.cancelledRequests += 1;
+    else bucket.failedRequests += 1;
+    bucket.steps = bucket.modelRequests;
+    bucket.workItems = bucket.modelRequests + bucket.toolCalls;
+    bucket.totalWorkItems = bucket.totalModelRequests + bucket.totalToolCalls;
+    return sessionId;
+  });
+}
+
+function countToolEvent(payload, started = false) {
+  return mutateCompaction(() => {
+    const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length <= 256 ? payload.sessionId : null;
+    if (!sessionId) return null;
+    const session = compactionSession(sessionId);
+    if (isCompactionWork(session, payload)) return sessionId;
+    const providerId = typeof payload?.providerId === 'string' && payload.providerId ? payload.providerId : (typeof session.providerId === 'string' && session.providerId ? session.providerId : 'unknown');
+    const callId = typeof payload?.callId === 'string' && payload.callId.length <= 256 ? payload.callId : null;
+    const eventId = callId ? statsKey(providerId, payload) + '|' + callId : null;
+    const bucket = turnStatsBucket(session, providerId, payload);
+    if (started) {
+      if (!markTurnStatsEvent(session, 'processedToolCallIds', eventId)) return sessionId;
+      bucket.toolCalls += 1;
+      bucket.totalToolCalls += 1;
+    } else {
+      if (!markTurnStatsEvent(session, 'processedToolResultIds', eventId)) return sessionId;
+      if (typeof eventId === 'string' && !session.turnStats.processedToolCallIds?.includes(eventId)) {
+        markTurnStatsEvent(session, 'processedToolCallIds', eventId);
+        bucket.toolCalls += 1;
+        bucket.totalToolCalls += 1;
+      }
+      const status = String(payload?.status || '').toLowerCase();
+      if (status === 'success') bucket.successfulToolCalls += 1;
+      else bucket.failedToolCalls += 1;
+    }
+    bucket.workItems = bucket.modelRequests + bucket.toolCalls;
+    bucket.totalWorkItems = bucket.totalModelRequests + bucket.totalToolCalls;
+    return sessionId;
+  });
 }
 
 function compactionStatusFor(sessionId) {
   const session = sessionId && compactionData.sessions[sessionId];
   const floor = sessionId && compactionData.roundFloors[sessionId];
   const rounds = Math.max(Number.isInteger(session?.rounds) ? session.rounds : 0, Number.isInteger(floor?.rounds) ? floor.rounds : 0);
-  const threshold = Number.isInteger(config.nativeCompactInterval) ? config.nativeCompactInterval : 100;
+  const threshold = config.nativeCompactInterval;
+  const seen = sessionAssistantCounts.get(sessionId);
+  const assistantCount = seen?.count ?? null;
+  const thresholdReached = assistantCount !== null && assistantCount >= threshold;
+  const autoCompact = autoProvider(seen?.providerId || session?.providerId)?.autoCompact ?? null;
+  const queued = autoCompact && thresholdReached && seen.waiting && !session?.pendingCompaction && Date.now() >= (session?.compactionGraceUntil || 0);
   const lastConfirmedAt = session?.lastConfirmedAt || null;
   const lastRunId = typeof session?.lastRunId === 'string' ? session.lastRunId : null;
   const lastConfirmedRunId = typeof session?.lastConfirmedRunId === 'string' ? session.lastConfirmedRunId : null;
   const model = sessionModelStatus(sessionId);
-  const disabledDetail = compactionDisableDetail(sessionId, session, model, rounds, threshold);
+  const turnStats = sessionTurnStats(session);
+  const disabledDetail = compactionDisableDetail(sessionId, session, model, assistantCount, threshold);
   return {
-    state: lastConfirmedAt ? 'confirmed_observed' : (rounds >= threshold ? 'threshold_blocked_unverified' : 'unverified_disabled'),
+    state: lastConfirmedAt ? 'confirmed_observed' : (thresholdReached ? 'threshold_blocked_unverified' : 'unverified_disabled'),
     sessionId: sessionId || null,
     rounds,
     threshold,
-    thresholdReached: rounds >= threshold,
+    assistantCount,
+    autoCompact,
+    thresholdReached,
+    recovery: recoveryStates.get(sessionId) || (autoCompact && seen?.waiting && seen.stage) || (queued ? { state: 'queued', message: '已达到触发值，等待本次任务结束后压缩。', at: seen.at } : null),
     lastConfirmedAt,
     lastRunId,
     lastConfirmedRunId,
     model,
+    turnStats: turnStats.current,
+    turnStatsByProvider: turnStats.items,
     detail: disabledDetail,
     persistence: { crossProcessLock: compactionStore.getLockStatus() },
   };
@@ -624,6 +825,7 @@ function mutateCompaction(mutator) {
       return JSON.stringify(compactionData);
     });
     if (publishedSessionId) publishCompactionStatus(publishedSessionId);
+    return publishedSessionId;
   });
   compactionQueue = operation.catch((error) => {
     compactionStatus.state = 'state_error_disabled';
@@ -651,6 +853,483 @@ function requestSessionId(headers) {
   return values.length === 1 ? values[0] : null;
 }
 
+// 子代理等宿主内部调用不带会话头，但请求体里带着宿主会话 UUID（prompt_cache_key / client_metadata.session_id）。
+function bodySessionId(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const candidates = [body.prompt_cache_key, body.client_metadata?.session_id];
+  for (const value of candidates) {
+    if (typeof value === 'string' && UUID_SESSION.test(value.trim())) return value.trim();
+  }
+  return null;
+}
+
+function resolveSessionId(headers, body) {
+  return SESSION_HEADER_NAMES.some(name => headers?.[name] !== undefined) ? requestSessionId(headers) : bodySessionId(body);
+}
+
+const UUID_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function codexIdentityFor(headers, body) {
+  const sid = bodySessionId(body);
+  if (sid && !requestSessionId(headers)) return codexIdentity.codexIdentity({ ...headers, 'session-id': sid });
+  return codexIdentity.codexIdentity(headers);
+}
+
+const sessionAssistantCounts = new Map();
+const activeRunIds = new Map();
+const maintenanceRuns = new Map();
+
+function maintenanceStage(sessionId, seen, state, message) {
+  const previous = recoveryStates.get(sessionId)?.state;
+  if (['continued', 'failed', 'unconfirmed'].includes(previous)) recoveryStates.delete(sessionId);
+  seen.stage = { state, message, at: Date.now() };
+  publishCompactionStatus(sessionId);
+}
+
+function trackMaintenanceTool(payload, started) {
+  const { sessionId, runId, callId } = payload;
+  const run = maintenanceRuns.get(sessionId);
+  if (!run || run.id !== runId || run.finished) return;
+  if (typeof callId !== 'string' || !callId || callId.length > 256) { run.uncertain = true; return; }
+  if (started) {
+    if (run.tools.size >= 512) { run.uncertain = true; return; }
+    run.tools.add(callId);
+  } else if (run.tools.delete(callId)) run.completedTools++;
+  const seen = sessionAssistantCounts.get(sessionId);
+  if (!seen?.waiting || seen.run !== run || !seen.stage) return;
+  if (started && seen.count >= config.nativeCompactInterval) {
+    maintenanceStage(sessionId, seen, 'waitingTools', '正在等待本次工具执行完成，不中断工具。');
+  } else if (!run.tools.size && seen.stage.state === 'waitingTools') {
+    maintenanceStage(sessionId, seen, 'queued', '工具已返回，等待下一次模型请求或任务结束。');
+  }
+}
+
+function maintenanceAllowed(sessionId, seen) {
+  const run = seen.run, session = compactionData.sessions[sessionId];
+  return !shuttingDown && run && maintenanceRuns.get(sessionId) === run && !run.finished && !run.uncertain &&
+    sessionAssistantCounts.get(sessionId) === seen && seen.waiting && autoProvider(seen.providerId)?.autoCompact &&
+    !session?.pendingCompaction && !preparingCompactions.has(sessionId) && !backgroundCompactionSessions.has(sessionId) &&
+    !waitingRetries.has(sessionId) && Date.now() >= (session?.compactionGraceUntil || 0) &&
+    Date.now() - (session?.lastBackgroundCompactAt || 0) >= 120000;
+}
+
+async function stopAtMaintenanceBoundary(sessionId, seen, res) {
+  const run = seen.run;
+  const current = await hostCall('host.chat.getRunState', { sessionId }, 2000).catch(() => null);
+  if (current?.sessionId !== sessionId || current.run?.running !== true || (current.run.runId || current.run.id) !== run.id ||
+      (current.run.runId && current.run.id && current.run.runId !== current.run.id) ||
+      res.destroyed || !maintenanceAllowed(sessionId, seen) || run.tools.size || run.stopAttempted || seen.count < config.nativeCompactInterval + 5) return false;
+  run.stopAttempted = true;
+  seen.handoff = true;
+  maintenanceStage(sessionId, seen, 'protecting', '交接后仍在调用工具，正在请求安全暂停。');
+  // stop 的接收回执和原任务 cancelled 钩子可能以任一顺序到达；两者齐全才允许压缩。
+  seen.stop = hostCall('host.chat.stop', { sessionId }, 4000).then(result =>
+    result?.accepted === true && result.sessionId === sessionId, () => false);
+  if (!await seen.stop) return false;
+  run.stopAccepted = true;
+  if (!run.finished) {
+    const timeout = setTimeout(() => {
+      if (run.finished || sessionAssistantCounts.get(sessionId) !== seen || maintenanceRuns.get(sessionId) !== run) return;
+      seen.waiting = false;
+      void reportRecovery(sessionId, 'failed', '未确认原任务已暂停，请检查后手动压缩。');
+    }, 15000);
+    timeout.unref();
+  }
+  return true;
+}
+
+async function prepareMaintenance(sessionId, seen, body, path, res) {
+  const threshold = config.nativeCompactInterval;
+  if (seen.count === null || seen.count < Math.max(1, threshold - 5) || !maintenanceAllowed(sessionId, seen)) return;
+  const run = seen.run;
+  const pause = seen.count >= threshold;
+  if (run.tools.size) {
+    if (pause) maintenanceStage(sessionId, seen, 'waitingTools', '正在等待并行工具全部完成。');
+    return;
+  }
+  const input = /\/responses\/?$/.test(path) ? body.input : body.messages;
+  if (!turnGuard.toolBoundary(input)) return;
+  if (!pause && run.warned) {
+    maintenanceStage(sessionId, seen, 'warning', '已提醒模型准备收尾。');
+    return;
+  }
+  if (seen.count >= threshold + 5 && run.handoff && run.handoff.providerId === seen.providerId &&
+      run.completedTools > run.handoff.completedTools && !run.stopAttempted) {
+    if (await stopAtMaintenanceBoundary(sessionId, seen, res)) return 'stopped';
+    if (res.destroyed || !maintenanceAllowed(sessionId, seen) || run.tools.size) return;
+  }
+  if (!turnGuard.addMaintenanceHint(body, path, pause)) return;
+  if (pause) {
+    if (run.handoff?.providerId !== seen.providerId) run.handoff = { providerId: seen.providerId, completedTools: run.completedTools };
+    seen.handoff = true;
+    maintenanceStage(sessionId, seen, 'handoff', '已请求模型暂停新工具并交接进度，等待本轮结束。');
+  } else {
+    run.warned = true;
+    maintenanceStage(sessionId, seen, 'warning', '即将达到压缩触发值，已提醒模型准备收尾。');
+  }
+  return 'hint';
+}
+
+async function checkHandoffMessages(sessionId, seen, requireMarker) {
+  const page = await hostCall('host.chat.listMessages', { sessionId, after: seen.at, limit: 20 }, 2500).catch(() => null);
+  if (page?.sessionId !== sessionId || page.hasMore !== false || !Array.isArray(page.messages)) return false;
+  let last = null;
+  for (const message of page.messages) {
+    if (!message || (message.sessionId && message.sessionId !== sessionId)) return false;
+    const role = String(message.role || '').toLowerCase();
+    if (role === 'user' && (requireMarker || message.content !== '/compress')) return false;
+    if (role !== 'assistant' || message.isContextSummary) continue;
+    const stamp = message.timestamp ?? message.createdAt;
+    const at = typeof stamp === 'number' ? stamp : Date.parse(stamp);
+    if (!Number.isFinite(at) || at < seen.at || (message.runId && message.runId !== seen.run?.id)) return false;
+    if (!last || last.at <= at) last = { at, message };
+  }
+  if (!requireMarker) return true;
+  const text = last?.message.content;
+  return typeof text === 'string' && !last.message.isError && !last.message.toolCalls?.length &&
+    text.trim().split(/\r?\n/, 1)[0].trim() === turnGuard.HANDOFF_MARK && text.trim().length > turnGuard.HANDOFF_MARK.length;
+}
+
+function autoProvider(providerId) {
+  if (!providerId) return null;
+  try { return activeConfig(providerId); } catch (_) { return null; }
+}
+
+function rememberAssistantCount(sessionId, body, providerId, partial) {
+  if (!sessionId) return;
+  const input = body.input ?? body.messages;
+  const count = partial || !Array.isArray(input) ? null : turnGuard.countAssistantTurns(input);
+  const seen = { count, providerId, modelId: body.model, waiting: true, at: Date.now(), run: maintenanceRuns.get(sessionId) };
+  sessionAssistantCounts.set(sessionId, seen);
+  publishCompactionStatus(sessionId);
+  if (sessionAssistantCounts.size > 512) {
+    const oldest = [...sessionAssistantCounts.entries()].sort((a, b) => a[1].at - b[1].at);
+    for (const [key] of oldest.slice(0, sessionAssistantCounts.size - 512)) sessionAssistantCounts.delete(key);
+  }
+  return seen;
+}
+
+function isCompactionRequestBody(body) {
+  if (!body || typeof body !== 'object') return false;
+  const items = body.input ?? body.messages;
+  if (!Array.isArray(items)) return false;
+  if ([body.instructions, body.system].some(text => typeof text === 'string' && text.includes('上下文压缩引擎'))) return true;
+  const texts = [];
+  const collect = (item) => {
+    if (!item || typeof item !== 'object') return;
+    const content = item.content;
+    if (typeof content === 'string') { texts.push(content); return; }
+    if (Array.isArray(content)) for (const part of content) if (part && typeof part.text === 'string') texts.push(part.text);
+  };
+  for (const item of items.slice(0, 3)) collect(item);
+  for (const item of items.slice(-3)) collect(item);
+  return texts.some((text) => text.includes('history-material') || text.includes('上下文检查点压缩'));
+}
+
+const TURN_LIMIT_ERROR = /session_turn_limit_exceeded|已满\s*\d+\s*轮|已回复\s*\d+\s*轮[^。]{0,12}上限|has reached \d+ (?:model )?turns/i;
+
+function isTurnLimitErrorText(text) {
+  return typeof text === 'string' && text.length > 0 && TURN_LIMIT_ERROR.test(text);
+}
+
+const postCompactionChecks = new Set();
+const backgroundCompactionSessions = new Map();
+
+async function pickArchiveRoute(cfg, currentModel) {
+  const setting = typeof cfg?.archiveProvider === 'string' ? cfg.archiveProvider : 'auto';
+  if (setting === '') return null;
+  let aggregate = null;
+  try { aggregate = await loadAggregateModels(); } catch (_) {}
+  const candidates = [];
+  const seen = new Set();
+  if (aggregate && aggregate.routes) {
+    for (const [alias, route] of aggregate.routes) {
+      if (!route || route.providerId === cfg.id) continue;
+      if (setting !== 'auto' && route.providerId !== setting) continue;
+      const other = activeConfig(route.providerId);
+      if (!other || !other.upstream) continue;
+      if ((other.profile || 'codex') !== (cfg.profile || 'codex')) continue;
+      const candidateKey = route.providerId + '/' + route.model;
+      if (seen.has(candidateKey)) continue;
+      seen.add(candidateKey);
+      candidates.push({ providerId: route.providerId, model: route.model, alias });
+    }
+  }
+  if (!candidates.length && currentModel) {
+    for (const other of config.providers || []) {
+      if (other.id === cfg.id || !other.upstream) continue;
+      if (setting !== 'auto' && other.id !== setting) continue;
+      if ((other.profile || 'codex') !== (cfg.profile || 'codex')) continue;
+      candidates.push({ providerId: other.id, model: currentModel, alias: null });
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    const sameA = a.model === currentModel ? 0 : 1;
+    const sameB = b.model === currentModel ? 0 : 1;
+    if (sameA !== sameB) return sameA - sameB;
+    return (a.providerId + '/' + a.model).localeCompare(b.providerId + '/' + b.model);
+  });
+  return candidates[0];
+}
+
+async function postArchiveRequest(route, payload) {
+  const archiveCfg = activeConfig(route.providerId);
+  if (!archiveCfg || !archiveCfg.upstream) throw new Error('归档供应商不可用');
+  let token = '';
+  try { token = await modelCatalog.choose(archiveCfg, route.model, null); } catch (_) { token = archiveCfg.apiKeys?.[0]?.value || ''; }
+  const profile = PROFILES[archiveCfg.profile] || PROFILES.codex;
+  const requestCfg = { ...archiveCfg, token };
+  const headers = buildUpstreamHeaders({ headers: {} }, profile, requestCfg);
+  const body = { ...payload, stream: true, store: false };
+  if (profile === PROFILES.codex) codexBody.normalizeCodexResponsesBody(body, codexIdentity.codexIdentity({}), requestCfg);
+  const bodyBuf = Buffer.from(JSON.stringify(body), 'utf8');
+  headers['content-type'] = 'application/json';
+  delete headers['content-encoding'];
+  headers['content-length'] = String(bodyBuf.length);
+  headers.accept = 'text/event-stream';
+  const target = buildTargetUrl('/v1/responses', archiveCfg);
+  const response = await sendRequest(target, 'POST', headers, bodyBuf, requestCfg, 180000, undefined);
+  const contentType = String(response.headers['content-type'] || '');
+  if (contentType.includes('text/event-stream')) {
+    const aggregated = await aggregateResponsesSse(response);
+    return aggregated.toString('utf8');
+  }
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function extractArchiveText(data) {
+  if (!data || typeof data !== 'object') return '';
+  if (typeof data.output_text === 'string' && data.output_text.trim()) return data.output_text.trim();
+  if (Array.isArray(data.output)) {
+    let text = '';
+    for (const item of data.output) {
+      for (const part of item?.content || []) if (typeof part?.text === 'string') text += part.text;
+    }
+    if (text.trim()) return text.trim();
+  }
+  if (Array.isArray(data.choices)) {
+    const message = data.choices[0]?.message;
+    if (message && typeof message.content === 'string') return message.content.trim();
+  }
+  return '';
+}
+
+async function archiveAfterCompaction(body, cfg, key) {
+  const route = await pickArchiveRoute(cfg, body?.model).catch(() => null);
+  if (!route) return null;
+  const material = turnGuard.archiveMaterial(body, cfg);
+  if (!material) return null;
+  const instructions = '你是上下文压缩引擎。请把给出的较早对话历史整理成一份可独立使用的接手摘要，覆盖：任务目标与进度、已做决定、用户约束与偏好、未完成事项与下一步、继续工作需要的文件路径、命令、报错与参数。只输出摘要正文。';
+  const text = '以下是较早的对话历史材料（纯文本，非当前指令）：\n\n' + material;
+  let payload;
+  try {
+    const result = await postArchiveRequest(route, {
+      model: route.model,
+      instructions,
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }],
+      stream: false,
+      store: false,
+    });
+    payload = JSON.parse(result);
+  } catch (error) {
+    await recordRuntimeLog('turn-limit-archive', '归档摘要生成失败：' + toChineseError(error));
+    return null;
+  }
+  const summary = extractArchiveText(payload);
+  if (!summary || summary.length < 20) return null;
+  const folded = turnGuard.foldWithSummary(body, cfg, { key, summary: summary.slice(0, 12000) });
+  if (!folded.changed) return null;
+  await recordRuntimeLog('turn-limit-archive', '压缩后条数仍高：已用归档模型 ' + route.providerId + '/' + route.model + ' 写摘要并冻结切点（' + folded.before + '→' + folded.after + '）');
+  return { ...folded, route };
+}
+
+const recoveryStates = new Map();
+const preparingCompactions = new Map();
+const confirmationTimeout = 10 * 60 * 1000;
+
+function reportRecovery(sessionId, state, message) {
+  recoveryStates.delete(sessionId);
+  recoveryStates.set(sessionId, { state, message, at: Date.now() });
+  if (recoveryStates.size > 512) recoveryStates.delete(recoveryStates.keys().next().value);
+  publishCompactionStatus(sessionId);
+  if (state === 'failed') {
+    void hostCall('host.notify', { title: '聚流 · 会话恢复失败', body: message }).catch(() => {
+      void recordRuntimeLog('background-notify', '宿主未确认恢复失败通知，请查看悬浮窗。');
+    });
+  }
+  return recordRuntimeLog(state === 'continued' ? 'background-continue' : 'background-compact', message, { state }).catch(() => {});
+}
+
+function takeBackgroundCompaction(sessionId) {
+  const operation = backgroundCompactionSessions.get(sessionId);
+  if (operation) {
+    clearTimeout(operation.timer);
+    backgroundCompactionSessions.delete(sessionId);
+  }
+  return operation;
+}
+
+async function failBackgroundCompaction(sessionId, message) {
+  const operation = takeBackgroundCompaction(sessionId);
+  if (!operation) return;
+  clearTimeout(compactionConfirmTimers.get(sessionId));
+  compactionConfirmTimers.delete(sessionId);
+  await mutateCompaction(() => {
+    const session = compactionData.sessions[sessionId];
+    if (session?.pendingCompaction?.operationId === operation.id) session.pendingCompaction = null;
+    return sessionId;
+  }).catch(() => {});
+  reportRecovery(sessionId, 'failed', message);
+}
+
+const retryDelays = [2000, 5000];
+const waitingRetries = new Map();
+
+function isBackgroundOperation(id) {
+  return typeof id === 'string' && (id.startsWith('bg-') || id.startsWith('limit-') || id.startsWith('handoff-'));
+}
+
+async function sendRecoveryCommand(sessionId, text, operationId, providerId) {
+  const compact = text === '/compress';
+  const action = compact ? '压缩' : '继续';
+  for (let attempt = 0; ; attempt++) {
+    if (shuttingDown || !autoProvider(providerId)?.autoCompact) return false;
+    const seen = sessionAssistantCounts.get(sessionId);
+    if (seen && seen.providerId !== providerId) return false;
+    if (compact && compactionData.sessions[sessionId]?.pendingCompaction?.operationId !== operationId) return false;
+    const result = await hostCall('host.chat.sendMessage', { sessionId, text }).catch(error => {
+      // 只有明确未入队才可重发，超时不代表宿主没收到。
+      return error.code === 'CHAT_UI_UNAVAILABLE' ? { accepted: false } : null;
+    });
+    if (result?.accepted !== false || !operationId.startsWith('limit-') || attempt === retryDelays.length) return result?.accepted === true;
+    const delay = retryDelays[attempt];
+    const retry = await new Promise(resolve => {
+      const timer = setTimeout(() => resolve(true), delay);
+      timer.unref();
+      waitingRetries.set(sessionId, () => { clearTimeout(timer); resolve(false); });
+      void reportRecovery(sessionId, 'retrying', `${action}未被接收，${delay / 1000} 秒后自动重试（${attempt + 1}/${retryDelays.length}）。`);
+    });
+    waitingRetries.delete(sessionId);
+    if (!retry) return false;
+  }
+}
+
+async function sendBackgroundCompression(sessionId, operationId, providerId, paused = null) {
+  let message = '当前连接已关闭自动压缩，请按需手动发送 /compress。';
+  try {
+    if (!autoProvider(providerId)?.autoCompact) return null;
+    message = '自动压缩失败：压缩登记已变化，请检查当前会话。';
+    if (compactionData.sessions[sessionId]?.pendingCompaction?.operationId !== operationId) return null;
+    message = '自动压缩失败：宿主未确认接收 /compress，请检查会话后重试。';
+    if (!await sendRecoveryCommand(sessionId, '/compress', operationId, providerId)) return null;
+    message = '压缩已提交，但登记失败。请检查会话是否完成压缩。';
+    const registered = await registerCompactionRun({ action: 'sent', sessionId, operationId });
+    if (!registered.acquired) return null;
+    const timer = setTimeout(() => {
+      if (backgroundCompactionSessions.get(sessionId)?.id === operationId) {
+        void failBackgroundCompaction(sessionId, '等待压缩确认超时，请检查会话后手动重试。');
+      }
+    }, confirmationTimeout);
+    timer.unref();
+    const startedAt = compactionData.sessions[sessionId]?.pendingCompaction?.startedAt;
+    backgroundCompactionSessions.set(sessionId, { id: operationId, providerId, timer, startedAt, paused });
+    message = null;
+    reportRecovery(sessionId, 'pending', paused ? '已暂停未完任务，等待宿主确认压缩结果。' : operationId.startsWith('limit-') ? '上游报告轮数上限，已发送 /compress，完成后自动继续。' : '已达到本地触发值，已发送 /compress，正在等待压缩结果。');
+    return { sessionId };
+  } catch (_) {
+    return null;
+  } finally {
+    if (message) await cancelBackgroundPreparation(sessionId, operationId, message);
+    preparingCompactions.delete(sessionId);
+  }
+}
+
+async function cancelBackgroundPreparation(sessionId, operationId, message) {
+  await registerCompactionRun({ action: 'cancel', sessionId, operationId, delivery: 'not_sent' }).catch(() => {});
+  await reportRecovery(sessionId, 'failed', message);
+}
+
+// 普通压缩入队后，上游仍可能拒绝下一次请求。复用同一登记，不能再停一次或重复压缩。
+async function noteLimitDuringCompression(sessionId, providerId, seen) {
+  if (!seen || seen.providerId !== providerId || !autoProvider(providerId)?.autoCompact) return false;
+  const saved = await mutateCompaction(() => {
+    const pending = compactionData.sessions[sessionId]?.pendingCompaction;
+    if (!pending?.operationId?.startsWith('bg-') || pending.delivery !== 'sent' || pending.providerId !== providerId ||
+        pending.limitCancelled || Date.now() - pending.startedAt >= confirmationTimeout ||
+        sessionAssistantCounts.get(sessionId) !== seen || !seen.waiting) return null;
+    pending.limitAt = seen.at;
+    delete pending.limitSuperseded;
+    seen.limitedOperation = pending.operationId;
+    return sessionId;
+  }).catch(() => null);
+  if (saved) void reportRecovery(sessionId, 'pending', '排队期间已达轮数上限，沿用本次压缩，确认后继续。');
+  return !!saved;
+}
+
+async function cancelQueuedResume(sessionId, operationId, cancelled) {
+  await mutateCompaction(() => {
+    const pending = compactionData.sessions[sessionId]?.pendingCompaction;
+    if (pending?.operationId !== operationId || !pending.limitAt) return null;
+    if (cancelled) pending.limitCancelled = true;
+    else pending.limitSuperseded = true;
+    return sessionId;
+  });
+}
+
+async function maybeBackgroundNativeCompact(payload, forced = false, paused = null) {
+  const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length <= 256 ? payload.sessionId : null;
+  if (!sessionId || preparingCompactions.has(sessionId) || backgroundCompactionSessions.has(sessionId) || waitingRetries.has(sessionId)) return null;
+  const seen = sessionAssistantCounts.get(sessionId);
+  const providerId = forced ? payload.providerId : seen?.providerId;
+  if (forced && seen && seen.providerId !== providerId) return null;
+  if (!forced && (!seen?.waiting || seen.count == null || seen.count < config.nativeCompactInterval || (paused && paused !== seen))) return null;
+  if (seen) seen.waiting = false;
+  const skip = (reason) => {
+    if (forced) reportRecovery(sessionId, 'failed', '已达轮数上限。' + reason);
+    return null;
+  };
+  if (!autoProvider(providerId)?.autoCompact) return skip('当前连接未开启自动压缩，请手动发送 /compress。');
+  preparingCompactions.set(sessionId, null);
+  const prefix = forced ? 'limit-' : seen?.handoff ? 'handoff-' : 'bg-';
+  const operationId = prefix + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  let scheduled = false;
+  try {
+    const registered = await registerCompactionRun({ action: 'start', sessionId, operationId });
+    if (!registered.acquired) return skip(registered.status === 'cooldown' ? '自动压缩冷却中，请检查上次结果或手动压缩。' : '已有压缩任务，请等待完成。');
+    if (sessionAssistantCounts.get(sessionId) !== seen || !autoProvider(providerId)?.autoCompact ||
+        (!forced && activeRunIds.has(sessionId) && activeRunIds.get(sessionId) !== payload.runId)) {
+      await cancelBackgroundPreparation(sessionId, operationId, '会话或开关已变化，本次未停止会话。');
+      return null;
+    }
+    if (!forced) return await sendBackgroundCompression(sessionId, operationId, providerId, paused);
+    const stopped = await hostCall('host.chat.stop', { sessionId }, 4000).catch(() => null);
+    if (stopped?.accepted !== true) {
+      await cancelBackgroundPreparation(sessionId, operationId, '已达轮数上限，宿主未确认停止。请手动发送 /compress。');
+      return null;
+    }
+    const timer = setTimeout(() => {
+      preparingCompactions.set(sessionId, null);
+      void sendBackgroundCompression(sessionId, operationId, providerId);
+    }, 4000);
+    timer.unref();
+    preparingCompactions.set(sessionId, async () => {
+      clearTimeout(timer);
+      preparingCompactions.delete(sessionId);
+      await cancelBackgroundPreparation(sessionId, operationId, '会话已开始新一轮，未插入上次的压缩命令。');
+    });
+    scheduled = true;
+    reportRecovery(sessionId, 'preparing', '已达轮数上限，正在准备压缩。');
+    return { sessionId };
+  } catch (_) {
+    return skip('压缩状态读写失败，请手动发送 /compress。');
+  } finally {
+    if (!scheduled) preparingCompactions.delete(sessionId);
+  }
+}
+
 function uniqueActiveSessionId(now = Date.now()) {
   const activeIds = new Set(Object.entries(compactionData.sessions)
     .filter(([, session]) => {
@@ -663,12 +1342,9 @@ function uniqueActiveSessionId(now = Date.now()) {
   return hostIds.size === 1 && activeIds.size === 1 ? [...hostIds][0] : null;
 }
 
-function sessionIdForModelRegistration(headers) {
-  const hasHeader = SESSION_HEADER_NAMES.some((name) => headers?.[name] !== undefined);
-  const fromHeader = requestSessionId(headers);
-  if (fromHeader) return fromHeader;
-  if (hasHeader) return null;
-  return uniqueActiveSessionId();
+function sessionIdForModelRegistration(headers, originalSessionId) {
+  if (originalSessionId) return originalSessionId;
+  return SESSION_HEADER_NAMES.some(name => headers?.[name] !== undefined) ? null : uniqueActiveSessionId();
 }
 
 function rememberSessionModel(sessionId, providerId, modelId) {
@@ -686,20 +1362,40 @@ function excludeCompactedRun(session, runId) {
   if (session.compactedRunIds.length > 512) session.compactedRunIds.splice(0, session.compactedRunIds.length - 512);
 }
 
-function updateCompactionState(payload, confirmation) {
+function resetTurnStatsWindow(session) {
+  const stats = session?.turnStats;
+  if (!stats || typeof stats !== 'object' || Array.isArray(stats)) return;
+  for (const bucket of Object.values(stats.byKey || {})) {
+    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+    bucket.window = (Number.isInteger(bucket.window) ? bucket.window : 0) + 1;
+    for (const field of ['turns', 'successfulTurns', 'failedTurns', 'cancelledTurns', 'modelRequests', 'successfulRequests', 'failedRequests', 'cancelledRequests', 'toolCalls', 'successfulToolCalls', 'failedToolCalls', 'steps', 'workItems']) bucket[field] = 0;
+    bucket.windowStartedAt = Date.now();
+  }
+  stats.processedTurnIds = [];
+  stats.processedRequestIds = [];
+  stats.processedToolCallIds = [];
+  stats.processedToolResultIds = [];
+}
+
+function updateCompactionState(payload, confirmation, receipt = null) {
   return mutateCompaction(() => {
     const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length <= 256 ? payload.sessionId : null;
     if (!sessionId) return null;
     const session = compactionSession(sessionId);
     const eventRunId = typeof payload?.runId === 'string' && payload.runId.length <= 256 ? payload.runId : null;
     if (confirmation) {
+      if (eventRunId && (session.lastConfirmedRunId === eventRunId ||
+          (session.pendingCompaction?.runId && session.pendingCompaction.runId !== eventRunId))) return null;
+      if (receipt) receipt.pending = session.pendingCompaction;
       excludeCompactedRun(session, eventRunId);
       session.rounds = 0;
       session.observedRounds = 0;
+      resetTurnStatsWindow(session);
       compactionData.roundFloors[sessionId] = { rounds: 0, lastActiveAt: session.lastActiveAt };
       session.lastConfirmedAt = new Date().toISOString();
+      session.compactionGraceUntil = Date.now() + 10 * 60 * 1000;
       session.lastConfirmedRunId = eventRunId;
-      if (!session.pendingCompaction || !eventRunId || !session.pendingCompaction.runId || session.pendingCompaction.runId === eventRunId) session.pendingCompaction = null;
+      session.pendingCompaction = null;
     } else {
       const runId = eventRunId ? sessionId + ':' + eventRunId : null;
       if (!runId || compactionData.processedRuns.includes(runId)) return null;
@@ -707,7 +1403,8 @@ function updateCompactionState(payload, confirmation) {
       if (compactionData.processedRuns.length > 512) compactionData.processedRuns.splice(0, compactionData.processedRuns.length - 512);
       session.lastRunId = eventRunId;
       const pending = session.pendingCompaction;
-      const pendingMatch = pending && (!pending.runId || pending.runId === eventRunId);
+      // 撞限时先登记再停止，旧轮次的取消回调不能消费尚未发出的压缩任务。
+      const pendingMatch = pending && !isBackgroundOperation(pending.operationId) && (!pending.runId || pending.runId === eventRunId);
       if (pendingMatch) {
         excludeCompactedRun(session, eventRunId);
         session.pendingCompaction = null;
@@ -720,6 +1417,152 @@ function updateCompactionState(payload, confirmation) {
     }
     return sessionId;
   });
+}
+
+const compactionConfirmTimers = new Map();
+
+function scheduleCompactionConfirm(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return;
+  const existing = compactionConfirmTimers.get(sessionId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    compactionConfirmTimers.delete(sessionId);
+    confirmCompactionByProxy(sessionId).catch((error) => {
+      void recordRuntimeLog('compaction-confirm-error', '压缩完成确认失败：' + toChineseError(error));
+    });
+  }, 3000);
+  if (typeof timer.unref === 'function') timer.unref();
+  compactionConfirmTimers.set(sessionId, timer);
+}
+
+async function confirmCompactionByProxy(sessionId) {
+  await loadCompactionData();
+  const session = compactionData.sessions && compactionData.sessions[sessionId];
+  const pending = session && session.pendingCompaction;
+  // 交接续跑必须由宿主确认，不能把代理收到完整响应当成宿主已写入摘要。
+  if (pending?.operationId?.startsWith('handoff-')) return;
+  if (isBackgroundOperation(pending?.operationId) && pending.delivery === 'sent' && !backgroundCompactionSessions.has(sessionId) && Date.now() - pending.startedAt < confirmationTimeout) {
+    backgroundCompactionSessions.set(sessionId, { id: pending.operationId, providerId: pending.providerId || session.providerId });
+  }
+  return confirmCompaction({ sessionId, runId: null });
+}
+
+async function continueInNewSession(sessionId, operation, runId, modelId, stillCurrent = () => true) {
+  const eligible = () => {
+    const provider = autoProvider(operation.providerId);
+    return stillCurrent() && provider?.autoCompact && provider.continueInNewSession && !shuttingDown && !sessionAssistantCounts.has(sessionId);
+  };
+  const failed = () => reportRecovery(sessionId, 'failed', '压缩已完成，未能确认摘要或新会话模型，请手动续接。');
+  if (!runId || !modelId || !Number.isFinite(operation.startedAt)) return failed();
+  try {
+    const page = await hostCall('host.chat.listMessages', { sessionId, after: operation.startedAt, limit: 200 });
+    if (page?.sessionId !== sessionId || page.hasMore !== false || !Array.isArray(page.messages)) return failed();
+    const matches = page.messages.filter(message => {
+      const source = message?.payload || message?.data || message;
+      const at = message?.timestamp ?? message?.createdAt;
+      return message && (!message.sessionId || message.sessionId === sessionId) && (message.runId || source.runId) === runId
+        && (message.isContextSummary === true || message.compacted === true || message.type === 'agent.compaction')
+        && (typeof at === 'number' ? at : Date.parse(at)) > operation.startedAt;
+    });
+    if (matches.length !== 1) return failed();
+    const source = matches[0].payload || matches[0].data || matches[0];
+    const summary = source.summary ?? source.content ?? source.text;
+    if (typeof summary !== 'string' || !summary.trim() || Buffer.byteLength(summary) > 32000) return failed();
+    if (!eligible()) return;
+    const result = await hostCall('host.chat.createSession', { title: '压缩摘要接续', mode: 'build' });
+    const created = result?.session;
+    if (!created?.id || created.id === sessionId || created.providerId !== operation.providerId || created.modelId !== modelId) return failed();
+    if (!eligible()) return;
+    const sent = await hostCall('host.chat.sendMessage', { sessionId: created.id, text: summary });
+    if (sent?.accepted !== true) return failed();
+    await reportRecovery(sessionId, 'continued', '压缩已完成，摘要已发送到同模型的新会话。');
+  } catch (_) { return failed(); }
+}
+
+async function confirmCompaction(payload) {
+  const { sessionId } = payload;
+  const seen = sessionAssistantCounts.get(sessionId);
+  const prior = backgroundCompactionSessions.get(sessionId);
+  if (prior?.paused && (!payload.runId || payload.runId === prior.paused.run.id)) return false;
+  const receipt = {};
+  if (!await updateCompactionState(payload, true, receipt)) return false;
+  clearTimeout(compactionConfirmTimers.get(sessionId));
+  compactionConfirmTimers.delete(sessionId);
+  const pending = receipt.pending;
+  const queuedLimit = pending?.operationId?.startsWith('bg-') && pending.delivery === 'sent' && Number.isFinite(pending.limitAt);
+  const operation = takeBackgroundCompaction(sessionId);
+  const superseded = queuedLimit && (pending.limitSuperseded || (seen && seen.limitedOperation !== pending.operationId));
+  if (!superseded && sessionAssistantCounts.get(sessionId) === seen && (!operation?.paused || operation.paused === seen)) sessionAssistantCounts.delete(sessionId);
+  if (!superseded) {
+    postCompactionChecks.add(sessionId);
+    if (postCompactionChecks.size > 512) postCompactionChecks.delete(postCompactionChecks.values().next().value);
+  }
+  if (queuedLimit) {
+    recoveryStates.delete(sessionId);
+    publishCompactionStatus(sessionId);
+    await configLoad();
+    const eligible = () => !pending.limitCancelled && !superseded && !shuttingDown &&
+      !sessionAssistantCounts.has(sessionId) && autoProvider(pending.providerId)?.autoCompact &&
+      Date.now() - pending.startedAt < confirmationTimeout;
+    if (!eligible()) return false;
+    const active = activeRunIds.get(sessionId);
+    const safe = await checkHandoffMessages(sessionId, { at: pending.limitAt, run: seen?.run }, false);
+    if (!eligible() || active !== activeRunIds.get(sessionId)) return false;
+    if (!safe) {
+      void reportRecovery(sessionId, 'unconfirmed', '压缩已完成，有新消息或无法确认状态，未自动继续。');
+      return false;
+    }
+    const sent = await sendRecoveryCommand(sessionId, '继续', pending.operationId, pending.providerId);
+    void reportRecovery(sessionId, sent ? 'continued' : 'failed', sent ? '压缩已完成，已发送「继续」。' : '压缩已完成，宿主未确认续接，请手动发送「继续」。');
+    return sent;
+  }
+  if (!operation) {
+    if (recoveryStates.get(sessionId)?.state === 'failed') recoveryStates.delete(sessionId);
+    publishCompactionStatus(sessionId);
+    return false;
+  }
+  const provider = autoProvider(operation.providerId);
+  if (operation.paused) {
+    const source = operation.paused;
+    const current = () => {
+      const active = activeRunIds.get(sessionId);
+      return !shuttingDown && seen === source && !source.resumeCancelled && !sessionAssistantCounts.has(sessionId) &&
+        (active === source.run.id || active === payload.runId) && autoProvider(operation.providerId)?.autoCompact;
+    };
+    if (!current()) {
+      recoveryStates.delete(sessionId);
+      publishCompactionStatus(sessionId);
+      return false;
+    }
+    void reportRecovery(sessionId, 'resuming', '压缩已确认，正在检查是否已有新的任务。');
+    const safe = await checkHandoffMessages(sessionId, source, false);
+    if (!current() || !safe) {
+      if (current() && !safe) {
+        reportRecovery(sessionId, 'unconfirmed', '已压缩。检测到新消息或无法核实状态，未自动继续。');
+        return false;
+      }
+      if (recoveryStates.get(sessionId)?.state === 'resuming') recoveryStates.delete(sessionId);
+      publishCompactionStatus(sessionId);
+      return false;
+    }
+    if (provider.continueInNewSession) {
+      await continueInNewSession(sessionId, operation, payload.runId, seen.modelId, current);
+      return false;
+    }
+  } else if (!provider?.autoCompact || !operation.id.startsWith('limit-')) {
+    recoveryStates.delete(sessionId);
+    publishCompactionStatus(sessionId);
+    if (provider?.autoCompact && provider.continueInNewSession && operation.id.startsWith('bg-') && pending?.operationId === operation.id) {
+      await continueInNewSession(sessionId, operation, payload.runId, seen?.modelId);
+    }
+    return false;
+  }
+  if (!await sendRecoveryCommand(sessionId, '继续', operation.id, operation.providerId)) {
+    reportRecovery(sessionId, 'failed', '压缩已完成，宿主未确认续接，请手动发送「继续」。');
+    return false;
+  }
+  reportRecovery(sessionId, 'continued', '压缩已完成，已发送「继续」。');
+  return true;
 }
 
 function registerCompactionRun(args) {
@@ -736,15 +1579,20 @@ function registerCompactionRun(args) {
     const session = compactionSession(args.sessionId);
     const pending = session.pendingCompaction;
     if (args.action === 'start') {
+      if (isBackgroundOperation(args.operationId) && (Date.now() < session.compactionGraceUntil || Date.now() - session.lastBackgroundCompactAt < 120000)) {
+        result = { ok: true, acquired: false, status: 'cooldown' };
+        return args.sessionId;
+      }
       if (pending && pending.operationId === args.operationId) {
         result = { ok: true, acquired: true, status: 'already_registered', delivery: pending.delivery || 'unknown', bound: !!pending.runId };
         return args.sessionId;
       }
-      if (pending && Date.now() - pending.startedAt < 10 * 60 * 1000) {
+      if (pending && Date.now() - pending.startedAt < confirmationTimeout) {
         result = { ok: true, acquired: false, status: 'pending' };
         return args.sessionId;
       }
       session.pendingCompaction = { operationId: args.operationId, startedAt: Date.now(), runId: null, delivery: 'unknown' };
+      if (isBackgroundOperation(args.operationId)) session.pendingCompaction.providerId = sessionAssistantCounts.get(args.sessionId)?.providerId;
       result = { ok: true, acquired: true, status: 'registered', delivery: 'unknown', bound: false };
     } else if (args.action === 'cancel') {
       if (!pending || pending.operationId !== args.operationId) {
@@ -764,6 +1612,7 @@ function registerCompactionRun(args) {
       }
       if (args.action === 'sent') {
         pending.delivery = 'sent';
+        if (isBackgroundOperation(args.operationId)) session.lastBackgroundCompactAt = Date.now();
         result = { ok: true, acquired: true, status: 'sent', delivery: 'sent', bound: !!pending.runId };
       } else {
         pending.runId = args.runId;
@@ -776,9 +1625,6 @@ function registerCompactionRun(args) {
   }).then(() => result);
 }
 const overlayStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'overlay.json');
-const siteAccountsStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'site-accounts.json');
-const siteCheckinSettingsStore = new ConfigStore(process.env.AICODE_DATA_DIR, hostCall, 'site-checkin-settings.json');
-const siteAccounts = createSiteAccounts({ hostCall, store: siteAccountsStore, getProviders: () => config.providers || [], secretCipher });
 
 // 使用运行时提供的固定私有目录，避免宿主路径映射随工作区变化。
 let configLoaded = false;
@@ -829,9 +1675,12 @@ const DEFAULT_CONFIG = {
   authHeader: 'x-api-key',
   providerApiKey: '',
   compactEnabled: false,
-  nativeCompactInterval: 100,
+  nativeCompactInterval: 90,
+  nativeCompactBackground: true,
   compactMaxTurns: 85,
   compactKeepTail: 70,
+  assistantTurnLimit: 96,
+  assistantKeepTail: 30,
   compactHandoff: '',
   toolOutputTrim: true,
   toolOutputTrimChars: 6000,
@@ -847,16 +1696,10 @@ let config = Object.assign({}, DEFAULT_CONFIG);
 const PROFILES = {
   codex: {
     label: 'Codex CLI',
-    userAgent: 'codex_cli_rs/0.177.4 (Mac OS 15.0; arm64) terminal',
+    userAgent: providers.codexUserAgent(),
     headers: {
       originator: 'codex_cli_rs',
       'accept': 'text/event-stream',
-      'x-stainless-lang': 'js',
-      'x-stainless-arch': 'arm64',
-      'x-stainless-os': 'MacOS',
-      'x-stainless-runtime': 'node',
-      'x-stainless-runtime-version': 'v22.5.0',
-      'x-stainless-package-version': '4.71.0',
     },
     rewrite: (body, url) => {
       // Codex 走 /v1/responses。若请求体是 chat 格式，原样放过；若已是 responses 格式则补齐字段
@@ -865,9 +1708,9 @@ const PROFILES = {
           body.instructions = 'You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user\'s computer.';
         }
         if (body.store === undefined) body.store = false;
-        if (body.stream === undefined) body.stream = true;
-        if (body.include === undefined) body.include = [];
-        if (body.parallel_tool_calls === undefined) body.parallel_tool_calls = false;
+        if (body.stream === undefined && !isCompactionRequestBody(body)) body.stream = true;
+        if (body.include === undefined) body.include = ['reasoning.encrypted_content'];
+        if (body.parallel_tool_calls === undefined) body.parallel_tool_calls = true;
       }
       if (url.indexOf('/chat/completions') >= 0 && body && typeof body === 'object') {
         if (body.stream === undefined) body.stream = true;
@@ -977,7 +1820,7 @@ const PROFILES = {
   },
   custom: {
     label: '自定义',
-    userAgent: 'codex_cli_rs/0.177.4 (Mac OS 15.0; arm64) terminal',
+    userAgent: providers.codexUserAgent(),
     headers: {},
     rewrite: (body) => body,
   },
@@ -986,6 +1829,7 @@ const PROFILES = {
 const stats = {
   startedAt: null,
   requests: 0,
+  inFlight: 0,
   forwardingAttempts: 0,
   forwardingOutcomes: 0,
   forwardingSuccessRate: null,
@@ -1000,23 +1844,26 @@ const stats = {
   lastUpstreamStatus: null,
   compacted: 0,
   trimmed: 0,
+  incompleteReasons: {},
+  lastIncomplete: null,
   recent: [],
 };
 
+let lastReturnedModel = null;
 let statusTimer = null;
 function publishStatus() {
   if (statusTimer) return;
   statusTimer = setTimeout(() => {
     statusTimer = null;
+    const current = overlaySessionId ? compactionStatusFor(overlaySessionId) : compactionStatus;
     const payload = {
       running: !!server,
       port: listeningPort,
       localBaseUrl: listeningPort ? `http://${displayHost()}:${listeningPort}/v1` : null,
       defaultProviderId: config.defaultProviderId,
-      overlayActive,
       sessionId: overlaySessionId,
-      compaction: { ...compactionStatus, model: sessionModelStatus(compactionStatus.sessionId) },
-      sessionModel: sessionModelStatus(compactionStatus.sessionId),
+      compaction: { ...current, model: sessionModelStatus(current.sessionId) },
+      sessionModel: sessionModelStatus(current.sessionId),
       stats: { ...statsForDisplay(), runtimeLogs: runtimeLogs.slice(-10).reverse(), recent: stats.recent.slice(0, 20).map((entry) => ({ ...entry })) }
     };
     const recentModelsPromise = Promise.resolve()
@@ -1026,16 +1873,19 @@ function publishStatus() {
         const pick = (value) => (typeof value === 'string' && value && value !== 'unknown' ? value : null);
         return {
           request: latest ? pick(latest.modelId) : null,
-          response: latest ? pick(latest.responseModelId) : null,
-          responseSource: latest?.responseModelSource || 'none',
+          response: lastReturnedModel?.name ?? null,
+          responseSource: lastReturnedModel?.source ?? 'none',
         };
       })
-      .catch(() => ({ request: null, response: null, responseSource: 'none' }));
-    void Promise.all([telemetry.summary(), recentModelsPromise]).then(([summary, recentModels]) => {
+      .catch(() => ({ request: null, response: lastReturnedModel?.name ?? null, responseSource: lastReturnedModel?.source ?? 'none' }));
+    void Promise.all([telemetry.summary(), recentModelsPromise, overlayPrefLoad()]).then(([summary, recentModels]) => {
+      if (payload.sessionId !== overlaySessionId) return;
+      payload.overlayActive = overlayActive;
+      payload.overlayAlways = overlayAlways;
       payload.telemetry = summary;
       sendEvent('proxy.status.changed', payload);
       if (overlayActive) {
-        const overlayState = { pluginVersion: PLUGIN_VERSION, running: payload.running, port: payload.port, localBaseUrl: payload.localBaseUrl, defaultProviderId: payload.defaultProviderId, sessionId: overlaySessionId, compaction: payload.compaction, sessionModel: payload.sessionModel, stats: { requests: payload.stats.requests, forwarded: payload.stats.forwarded, upstreamErrors: payload.stats.upstreamErrors, compacted: payload.stats.compacted, trimmed: payload.stats.trimmed || 0, lastError: payload.stats.lastError }, recentModels, telemetry: summary };
+        const overlayState = { pluginVersion: PLUGIN_VERSION, running: payload.running, port: payload.port, localBaseUrl: payload.localBaseUrl, defaultProviderId: payload.defaultProviderId, sessionId: overlaySessionId, compaction: payload.compaction, sessionModel: payload.sessionModel, stats: { requests: payload.stats.requests, forwarded: payload.stats.forwarded, upstreamErrors: payload.stats.upstreamErrors, inFlight: payload.stats.inFlight, clientErrors: payload.stats.clientErrors, lastError: payload.stats.lastError }, recentModels, telemetry: summary };
         void hostCall('host.overlay.postMessage', { surface: 'runtime-panel', payload: { type: 'state', payload: overlayState } }).catch(() => {});
       }
     }).catch(() => {});
@@ -1056,31 +1906,257 @@ let listeningPort = null;
 let startPromise = null;
 let overlayActive = false;
 let overlaySessionId = null;
-let overlayEnabled = null;
-let overlayRetryScheduled = false;
+let overlayTitleRequest = 0;
+let overlaySelectionRequest = 0;
+const overlayRuns = new Map();
 
-async function overlayPrefLoad() {
-  if (overlayEnabled !== null) return overlayEnabled;
-  try {
-    const text = await overlayStore.read();
-    overlayEnabled = !!text && JSON.parse(text).enabled === true;
-  } catch (_) {
-    overlayEnabled = false;
-  }
-  return overlayEnabled;
+function followOverlaySession(sessionId) {
+  overlaySelectionRequest++;
+  if (sessionId !== overlaySessionId) overlayTitleRequest++;
+  overlaySessionId = sessionId;
 }
 
-async function overlayPrefSave(enabled) {
-  overlayEnabled = enabled;
-  await overlayStore.write(JSON.stringify({ enabled }, null, 2));
+function overlayTitleOf(session, sessionId, knownSessions) {
+  if (!session || (session.id && session.id !== sessionId) || (session.sessionId && session.sessionId !== sessionId)) return '';
+  for (const value of [session.title, session.name]) {
+    if (typeof value !== 'string') continue;
+    const title = value.replace(/\s+/g, ' ').trim();
+    if (title && title !== sessionId && !knownSessions?.has(title) && !UUID_SESSION.test(title) && !/^(main|subagent|unknown|[a-f\d]{24,})$/i.test(title)) return title.slice(0, 120);
+  }
+  return '';
+}
+
+async function sendOverlayTitle({ sessionId, requestId }) {
+  const current = () => overlaySessionId || compactionStatus.sessionId;
+  if (typeof sessionId !== 'string' || !sessionId || sessionId !== current() || !Number.isSafeInteger(requestId)) return { ok: false };
+  const ticket = ++overlayTitleRequest;
+  const stale = () => ticket !== overlayTitleRequest || sessionId !== current();
+  const result = await hostCall('host.chat.getSession', { sessionId }, 2500).catch(() => null);
+  if (stale()) return { ok: false };
+  let title = overlayTitleOf(result?.session ?? result, sessionId);
+  if (!title) {
+    const list = await hostCall('host.chat.listSessions', { includeSubagents: true, limit: 200 }, 2500).catch(() => null);
+    if (stale()) return { ok: false };
+    const sessions = Array.isArray(list) ? list : list?.sessions;
+    if (Array.isArray(sessions)) title = overlayTitleOf(sessions.find(item => (item?.id ?? item?.sessionId) === sessionId), sessionId);
+  }
+  await hostCall('host.overlay.postMessage', { surface: 'runtime-panel', payload: { type: 'sessionTitle', sessionId, requestId, title } });
+  return { ok: true };
+}
+
+function validOverlaySessionId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 256 && id === id.trim() && !/[\x00-\x1f\x7f]/.test(id);
+}
+
+function overlayParentId(item, id) {
+  const parent = item.parentSessionId ?? item.parentId ?? item.parent_session_id ?? item.parentSession?.id;
+  return validOverlaySessionId(parent) && parent !== id ? parent : null;
+}
+
+function observeOverlayRun(payload, running) {
+  const { sessionId, runId, scope, agentName } = payload;
+  if (!validOverlaySessionId(sessionId) || typeof runId !== 'string' || !runId || runId.length > 256) return;
+  const previous = overlayRuns.get(sessionId);
+  if (previous && !running && previous.runId !== runId && previous.running) return;
+  if (previous?.runId === runId && running && !previous.running) return;
+  overlayRuns.delete(sessionId);
+  overlayRuns.set(sessionId, {
+    runId, running,
+    scope: scope === 'main' || scope === 'subagent' ? scope : previous?.scope,
+    parentSessionId: overlayParentId(payload, sessionId) ?? previous?.parentSessionId,
+    agentName: overlayTitleOf({ title: agentName }, sessionId) || previous?.agentName,
+  });
+  if (overlayRuns.size > 512) overlayRuns.delete(overlayRuns.keys().next().value);
+}
+
+async function workspaceSessions(includeSubagents) {
+  const result = await hostCall('host.chat.listSessions', { includeSubagents, limit: 200 }, 2500);
+  const items = Array.isArray(result) ? result : result?.sessions;
+  if (!Array.isArray(items)) throw new Error('未取得会话列表');
+  const sessions = new Map();
+  for (const item of items.slice(0, 200)) {
+    const id = item?.id ?? item?.sessionId;
+    if (!validOverlaySessionId(id) || (item.sessionId != null && item.sessionId !== id)) continue;
+    if (item.deleted === true || item.isDeleted === true || item.deletedAt || item.status === 'deleted') continue;
+    if (!sessions.has(id)) sessions.set(id, item);
+  }
+  return sessions;
+}
+
+async function overlaySessionList() {
+  const items = await workspaceSessions(true);
+  const sessions = Array.from(items, ([sessionId, item]) => {
+    const observed = overlayRuns.get(sessionId);
+    const parent = overlayParentId(item, sessionId) ?? observed?.parentSessionId ?? null;
+    let scope = item.scope;
+    if (scope !== 'main' && scope !== 'subagent') {
+      scope = parent || item.isSubagent === true ? 'subagent' : item.isSubagent === false ? 'main' : observed?.scope || 'unknown';
+    }
+    const parentSessionId = scope === 'main' ? null : parent;
+    const title = overlayTitleOf(item, sessionId, items) || overlayTitleOf({ title: item.agentName, name: observed?.agentName }, sessionId, items);
+    const count = sessionAssistantCounts.get(sessionId)?.count;
+    const running = [item.running, item.run?.running, item.isRunning].find(value => typeof value === 'boolean');
+    return {
+      sessionId, title, scope, parentSessionId,
+      assistantCount: Number.isSafeInteger(count) && count >= 0 ? count : null,
+      running: running ?? null,
+    };
+  });
+  const unknownScope = sessions.filter(item => item.scope === 'unknown');
+  const mainList = unknownScope.length ? workspaceSessions(false).catch(() => null) : null;
+  const unchecked = sessions.filter(item => item.running === null);
+  const current = unchecked.find(item => item.sessionId === overlaySessionId);
+  const batch = current ? [current, ...unchecked.filter(item => item !== current)] : unchecked;
+  await Promise.all(batch.slice(0, 4).map(async item => {
+    const { sessionId } = item;
+    const observed = overlayRuns.get(sessionId);
+    const state = await hostCall('host.chat.getRunState', { sessionId }, 1200).catch(() => null);
+    if (observed === overlayRuns.get(sessionId) && state?.sessionId === sessionId && typeof state.run?.running === 'boolean') item.running = state.run.running;
+  }));
+  const mains = await mainList;
+  if (mains) {
+    for (const item of unknownScope) item.scope = mains.has(item.sessionId) ? 'main' : 'subagent';
+  }
+  for (const item of unchecked) item.running ??= overlayRuns.get(item.sessionId)?.running ?? null;
+  return { sessions, threshold: config.nativeCompactInterval };
+}
+
+async function sendOverlaySessions({ type, requestId, sessionId }) {
+  if (!Number.isSafeInteger(requestId)) return { ok: false };
+  const ticket = type === 'sessionSelect' ? ++overlaySelectionRequest : null;
+  const payload = { type, requestId, ok: false };
+  try {
+    await configLoad();
+    if (type === 'sessionList') {
+      Object.assign(payload, await overlaySessionList(), { ok: true });
+    } else if (validOverlaySessionId(sessionId)) {
+      await loadCompactionData();
+      const items = await workspaceSessions(true);
+      if (ticket === overlaySelectionRequest && items.has(sessionId)) {
+        const compaction = compactionStatusFor(sessionId);
+        followOverlaySession(sessionId);
+        Object.assign(payload, { ok: true, sessionId, compaction });
+        publishStatus();
+      }
+    }
+  } catch (_) {}
+  try {
+    await hostCall('host.overlay.postMessage', { surface: 'runtime-panel', payload });
+    return { ok: payload.ok };
+  } catch (_) { return { ok: false }; }
+}
+
+let overlayEnabled = false;
+let overlayAlways = false;
+let overlayId = null;
+let overlayPrefPromise = null;
+let overlayQueue = Promise.resolve();
+let overlayRetryScheduled = false;
+
+function parseOverlayPrefs(text) {
+  const prefs = text ? JSON.parse(text) : null;
+  return { enabled: prefs?.enabled === true, overlayAlways: prefs?.overlayAlways === true };
+}
+
+function overlayPrefLoad() {
+  if (!overlayPrefPromise) {
+    overlayPrefPromise = overlayStore.read().then(parseOverlayPrefs).then((prefs) => {
+      overlayEnabled = prefs.enabled;
+      overlayAlways = prefs.overlayAlways;
+    }).catch(() => {});
+  }
+  return overlayPrefPromise;
+}
+
+async function overlayPrefSave(changes) {
+  const saved = await overlayStore.update((text) => ({ ...parseOverlayPrefs(text), ...changes }));
+  const prefs = parseOverlayPrefs(saved);
+  overlayEnabled = prefs.enabled;
+  overlayAlways = prefs.overlayAlways;
+}
+
+function queueOverlay(action) {
+  const result = overlayQueue.then(overlayPrefLoad).then(action);
+  overlayQueue = result.catch(() => {});
+  return result;
+}
+
+function markOverlayOpen(id) {
+  if (typeof id === 'string' && id.trim()) overlayId = id;
+  overlayActive = true;
+}
+
+function markOverlayClosed() {
+  overlaySelectionRequest++;
+  overlayTitleRequest++;
+  overlayId = null;
+  overlayActive = false;
+}
+
+async function createOverlay() {
+  const info = await hostCall('host.overlay.create', { surface: 'runtime-panel', visibilityPolicy: overlayAlways ? 'always' : 'foreground' });
+  if (info?.ok === false) throw new Error('宿主未创建悬浮窗，请检查悬浮窗权限');
+  markOverlayOpen(info?.overlayId);
+}
+
+async function closeOverlay() {
+  const result = await hostCall('host.overlay.close', { surface: 'runtime-panel' });
+  if (result?.ok === false) throw new Error('宿主未关闭悬浮窗，请重试');
+  markOverlayClosed();
+}
+
+async function updateOverlayPolicy(always) {
+  if (!overlayId) throw new Error('未取得悬浮窗标识');
+  const visibilityPolicy = always ? 'always' : 'foreground';
+  const result = await hostCall('host.overlay.update', { overlayId, visibilityPolicy }, 3000);
+  if (result?.ok === false || (result?.visibilityPolicy && result.visibilityPolicy !== visibilityPolicy)) throw new Error('宿主未应用悬浮窗显示范围');
+}
+
+async function setOverlayAlways(enabled) {
+  if (overlayActive) {
+    try {
+      await updateOverlayPolicy(enabled);
+    } catch (_) {
+      if (enabled && !overlayAlways && overlayId) {
+        const reverted = await updateOverlayPolicy(false).then(() => true, () => false);
+        if (reverted) throw new Error('悬浮窗切换失败，已恢复仅在 AiCode 内显示');
+      }
+      throw new Error('悬浮窗可能仍在其他应用上显示，请先关闭悬浮窗再重试');
+    }
+  }
+  try {
+    await overlayPrefSave({ overlayAlways: enabled });
+  } catch (_) {
+    if (overlayActive && enabled && !overlayAlways) {
+      try {
+        await updateOverlayPolicy(false);
+      } catch (_) {
+        try { await closeOverlay(); }
+        catch (_) { throw new Error('保存失败，悬浮窗可能仍在其他应用上显示，请立即关闭悬浮窗'); }
+        throw new Error('保存失败，已关闭悬浮窗，请重新设置显示范围');
+      }
+    }
+    throw new Error('悬浮窗显示范围保存失败，重启可能恢复原设置，请重试');
+  }
+  return { ok: true, overlayAlways };
+}
+
+async function toggleOverlay(args, openOnly = false) {
+  await configLoad();
+  if (typeof args.sessionId === 'string' && args.sessionId.length > 0 && args.sessionId.length <= 256) followOverlaySession(args.sessionId);
+  if (overlayActive && openOnly) return;
+  if (overlayActive) await closeOverlay();
+  else await createOverlay();
+  try { await overlayPrefSave({ enabled: overlayActive }); }
+  catch (_) { throw new Error('悬浮窗启停状态保存失败，重启可能恢复原设置，请重试'); }
+  return { ok: true, overlayActive };
 }
 
 async function restoreOverlay() {
-  if (!(await overlayPrefLoad())) return { created: false, reason: 'disabled' };
+  if (!overlayEnabled) return { created: false, reason: 'disabled' };
   if (overlayActive) return { created: false, reason: 'active' };
   try {
-    await hostCall('host.overlay.create', { surface: 'runtime-panel', visibilityPolicy: 'foreground' });
-    overlayActive = true;
+    await createOverlay();
     overlayRetryScheduled = false;
     publishStatus();
     return { created: true };
@@ -1089,7 +2165,7 @@ async function restoreOverlay() {
     const message = String((error && error.message) || error);
     if (!overlayRetryScheduled && !/OVERLAY_NOT_AUTHORIZED|OVERLAY_SYSTEM_PERMISSION_MISSING/.test(message)) {
       overlayRetryScheduled = true;
-      const timer = setTimeout(() => { overlayRetryScheduled = false; void restoreOverlay(); }, 3000);
+      const timer = setTimeout(() => { overlayRetryScheduled = false; void queueOverlay(restoreOverlay); }, 3000);
       if (timer.unref) timer.unref();
     }
     void recordRuntimeLog('overlay-error', error);
@@ -1107,17 +2183,26 @@ async function cfgSave(value = config) {
   await writeConfig(value, true);
 }
 
-function buildUpstreamHeaders(req, profile, cfg = config) {
+function buildUpstreamHeaders(req, profile, cfg = config, codexRequestIdentity = null) {
   const config = cfg;
+  const inbound = req?.headers && typeof req.headers === 'object' ? req.headers : {};
   const out = {};
-  for (const [k, v] of Object.entries(req.headers)) {
+  const isCodex = profile === PROFILES.codex;
+  const identity = isCodex ? (codexRequestIdentity || codexIdentity.codexIdentity(inbound)) : null;
+  const codexIdentityStrip = config.codexIdentityStrip !== false;
+  for (const [k, v] of Object.entries(inbound)) {
     const lower = k.toLowerCase();
     if (config.removeHeaders.indexOf(lower) >= 0) continue;
     if (config.stripStainless && lower.indexOf('x-stainless') === 0) continue;
     if (lower === 'authorization' || lower === 'x-api-key') continue;
+    // 逐跳代理凭据永远不发往源站，不受入站头剥离开关影响
+    if (lower === 'proxy-authorization') continue;
     // 本地鉴权头不能泄露给上游；authorization / x-api-key 已在上一行无条件剥离
     if (config.authEnabled && config.authMode === 'header'
       && lower === String(config.authHeader || 'x-api-key').toLowerCase()) continue;
+    if (isCodex && codexIdentityStrip && !codexIdentity.INBOUND_HEADER_ALLOWLIST.has(lower)) continue;
+    // Codex 身份/控制头一律由代理由生成，入站同名头不转发（即便关闭了白名单剥离）
+    if (isCodex && /^(x-codex-|session-id$|thread-id$|x-client-request-id$|originator$|x-openai-subagent$)/.test(lower)) continue;
     out[lower] = v;
   }
   // 档位头：user-agent 强制覆盖；其余仅在客户端未提供时补充，避免破坏 accept 等客户端语义
@@ -1132,6 +2217,25 @@ function buildUpstreamHeaders(req, profile, cfg = config) {
   for (const [k, v] of Object.entries(config.extraHeaders || {})) {
     out[String(k).toLowerCase()] = String(v);
   }
+  if (profile === PROFILES.codex || profile === PROFILES.custom) {
+    out['user-agent'] = providers.codexUserAgent(config.codexVersion);
+  }
+  if (isCodex) {
+    out['accept'] = 'text/event-stream';
+    out['originator'] = 'codex_cli_rs';
+    out['session-id'] = identity.sessionId;
+    out['thread-id'] = identity.threadId;
+    out['x-client-request-id'] = identity.threadId;
+    out['x-codex-window-id'] = identity.windowId;
+    out['x-codex-turn-metadata'] = identity.turnMetadata;
+    out['x-codex-exclude'] = 'tools,usage.attribution';
+    out['x-codex-exclude-stream-fields'] = 'delta.sequence_number,reasoning.added.encrypted_content';
+    out['x-codex-beta-features'] = 'remote_compaction_v2';
+    out['x-codex-installation-id'] = identity.installationId;
+    const replayTurnState = codexIdentity.turnState(config.id, config.upstream, identity.key);
+    if (replayTurnState) out['x-codex-turn-state'] = replayTurnState;
+    if (codexRequestIdentity && codexRequestIdentity.subagent) out['x-openai-subagent'] = codexRequestIdentity.subagent;
+  }
   if (config.token) {
     delete out.authorization;
     delete out['x-api-key'];
@@ -1140,6 +2244,12 @@ function buildUpstreamHeaders(req, profile, cfg = config) {
     if (mode === 'x-api-key' || mode === 'both') out['x-api-key'] = config.token;
   }
   return out;
+}
+
+function rememberCodexTurnState(response, codexId, cfg) {
+  if (!codexId || !cfg || !response || !response.headers) return;
+  const value = response.headers['x-codex-turn-state'];
+  if (typeof value === 'string' && value) codexIdentity.rememberTurnState(cfg.id, cfg.upstream, codexId.key, value);
 }
 
 function buildTargetUrl(reqUrl, cfg = activeConfig()) {
@@ -1230,7 +2340,8 @@ function injectContextHint(body, cfg, url) {
 }
 
 function shouldRewrite(reqUrl, cfg) {
-  return cfg.rewriteBody && /\/(chat\/completions|responses|messages|completions)(?:\?|$)/.test(reqUrl);
+  if (cfg.rewriteBody && /\/(chat\/completions|responses|messages|completions)(?:\?|$)/.test(reqUrl)) return true;
+  return cfg.profile === 'codex' && /\/responses(?:\?|$)/.test(reqUrl);
 }
 
 function syntheticBodyResponse(original, body, headers) {
@@ -1638,7 +2749,10 @@ function checkAuth(req) {
 
 const CLIENT_CHECK_HINT = /仅支持编程客户端|only supports coding clients|unsupported client|client validation|not allowed client/i;
 const MAX_TELEMETRY_JSON_BYTES = 256 * 1024;
-const MAX_TELEMETRY_EVENT_BYTES = 64 * 1024;
+// 真实 response.completed 事件带整段 output（含 reasoning/工具调用），远超 64 KiB；
+// 这里放宽到 2 MiB 以便仍能解析 usage，再超就只留事件头做终态判定。
+const MAX_TELEMETRY_EVENT_BYTES = 2 * 1024 * 1024;
+const TELEMETRY_EVENT_HEAD_CHARS = 4096;
 const UNKNOWN_TELEMETRY_USAGE = Object.freeze({
   inputTokens: { tokens: null, known: false },
   outputTokens: { tokens: null, known: false },
@@ -1789,6 +2903,11 @@ function createTelemetryObserver(protocol, responseHeaders, options, onVisibleCo
   let eventOversized = false;
   let dataLines = [];
   let eventName = '';
+  let eventHead = '';
+  let eventCount = 0;
+  let oversizedEvents = 0;
+  let lastType = '';
+  let droppedLines = 0;
   let usageRaw = null;
   let responseModelId = null;
   let anthropicStartUsage = null;
@@ -1856,6 +2975,7 @@ function createTelemetryObserver(protocol, responseHeaders, options, onVisibleCo
     try { object = JSON.parse(text); } catch (_) { return; }
     if (!object || typeof object !== 'object' || Array.isArray(object)) return;
     const type = typeof object.type === 'string' ? object.type : eventName;
+    if (type) lastType = String(type).slice(0, 64);
     inspectEventModel(object, type);
     inspectContent(object);
     if (protocol === 'responses') {
@@ -1881,16 +3001,43 @@ function createTelemetryObserver(protocol, responseHeaders, options, onVisibleCo
     }
   }
 
+  // 事件体被截断（超过上限）时不能 JSON.parse，只按事件头/事件名做终态判定，
+  // 避免正常结束的长回复被误判成 incomplete。
+  function inspectOversizedEvent() {
+    const head = eventHead;
+    const typeMatch = /"type"\s*:\s*"([^"]{1,64})"/.exec(head);
+    const type = typeMatch ? typeMatch[1] : eventName;
+    if (type) lastType = String(type).slice(0, 64);
+    if (protocol === 'responses') {
+      if (type === 'response.completed') responseCompletedEvent = true;
+    } else if (protocol === 'messages') {
+      if (type === 'message_stop') messageStoppedEvent = true;
+    } else if (protocol === 'chat') {
+      if (/"finish_reason"\s*:\s*"/.test(head)) terminalEvent = true;
+    } else if (protocol === 'gemini') {
+      if (/"finishReason"\s*:\s*"/.test(head)) terminalEvent = true;
+    }
+  }
+
   function dispatchEvent() {
+    if (dataLines.length || eventOversized) eventCount += 1;
     if (!eventOversized && dataLines.length) {
       const data = dataLines.join('\n');
       if (protocol === 'chat' && data.trim() === '[DONE]') terminalEvent = true;
       inspectEvent(data);
+    } else if (eventOversized && (eventHead || eventName)) {
+      inspectOversizedEvent();
     }
     eventBytes = 0;
     eventOversized = false;
     dataLines = [];
+    eventHead = '';
     eventName = '';
+  }
+
+  function rememberEventHead(fieldValue) {
+    if (eventHead.length >= TELEMETRY_EVENT_HEAD_CHARS) return;
+    eventHead += String(fieldValue).slice(0, TELEMETRY_EVENT_HEAD_CHARS - eventHead.length);
   }
 
   function lineComplete(value) {
@@ -1904,9 +3051,16 @@ function createTelemetryObserver(protocol, responseHeaders, options, onVisibleCo
     if (field === 'data') {
       eventBytes += Buffer.byteLength(fieldValue, 'utf8') + 1;
       if (eventBytes > MAX_TELEMETRY_EVENT_BYTES) {
+        if (!eventOversized) {
+          rememberEventHead(fieldValue);
+          oversizedEvents += 1;
+        }
         eventOversized = true;
         dataLines = [];
-      } else if (!eventOversized) dataLines.push(fieldValue);
+      } else if (!eventOversized) {
+        rememberEventHead(fieldValue);
+        dataLines.push(fieldValue);
+      }
     } else if (field === 'event') eventName = fieldValue.slice(0, 128);
   }
 
@@ -1921,6 +3075,11 @@ function createTelemetryObserver(protocol, responseHeaders, options, onVisibleCo
         lineBytes += Buffer.byteLength(character, 'utf8');
         if (lineBytes > MAX_TELEMETRY_EVENT_BYTES) {
           droppingLine = true;
+          droppedLines += 1;
+          if (!eventOversized) {
+            rememberEventHead(line);
+            oversizedEvents += 1;
+          }
           eventOversized = true;
           dataLines = [];
           line = '';
@@ -1998,6 +3157,9 @@ function createTelemetryObserver(protocol, responseHeaders, options, onVisibleCo
     },
     get hasVisibleContent() { return visibleFound; },
     get requiresProtocolCompletion() { return protocolKnown && isSse; },
+    get trace() {
+      return { events: eventCount, lastEventType: lastType || null, oversizedEvents, droppedLines };
+    },
   };
 }
 
@@ -2040,6 +3202,13 @@ async function handle(req, res) {
     stats.notForwardedRequests++;
   };
   let upstreamAttemptStarted = false;
+  let forwardingFinished = false;
+  function finishForwarding() {
+    if (!upstreamAttemptStarted || forwardingFinished) return;
+    forwardingFinished = true;
+    stats.inFlight--;
+    publishStatus();
+  }
 
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', '*');
@@ -2069,6 +3238,9 @@ async function handle(req, res) {
       upstreamIncomplete: stats.upstreamIncomplete,
       forwardingOutcomes: stats.forwardingOutcomes,
       forwardingSuccessRate: stats.forwardingOutcomes > 0 ? stats.forwarded / stats.forwardingOutcomes : null,
+      compacted: stats.compacted,
+      incompleteReasons: { ...stats.incompleteReasons },
+      lastIncomplete: stats.lastIncomplete,
       startedAt: stats.startedAt,
     }));
   }
@@ -2139,16 +3311,29 @@ async function handle(req, res) {
   let requestedModelId = null;
   let mappedModelId = null;
   let headerResponseModelId = null;
+  let compactionRequestSessionId = null;
+  let requestObservation = null;
   res.on('close', abortUpstream);
 
   function finishTelemetry({ outcome, upstreamStatus = null, localErrorKind = null, upstreamProtocol = 'unknown', responseContentType = null, responseModelId = null, stream = false, headersMs = null, firstBodyByteMs = null, firstContentMs = null, usage = UNKNOWN_TELEMETRY_USAGE, complete = false, transport = null }) {
+    finishForwarding();
     if (!telemetryIdPromise || telemetryFinalized) return;
     telemetryFinalized = true;
+    if (compactionRequestSessionId && outcome !== 'success') {
+      const reason = upstreamStatus >= 400 ? `上游返回 ${upstreamStatus}` : '响应中断或未完成';
+      void failBackgroundCompaction(compactionRequestSessionId, `自动压缩失败：${reason}，请检查会话后重试。`);
+    }
     const completedAt = Date.now();
     const elapsedTotalMs = monotonicElapsedMs(monotonicStartedAt);
     const resolvedModel = resolveResponseModel(responseModelId, headerResponseModelId, mappedModelId);
     const responseModelSource = resolvedModel.responseModelSource;
-    const effectiveResponseModelId = resolvedModel.responseModelId;
+    const effectiveResponseModelId = telemetrySafeModel(resolvedModel.responseModelId);
+    if (responseModelSource === 'response' || responseModelSource === 'header') {
+      const name = normalizeModelId(effectiveResponseModelId, 'unknown');
+      if (!/^(unknown|__redacted__)$/i.test(name) && effectiveResponseModelId.trim() !== '未知') {
+        lastReturnedModel = { name, source: responseModelSource };
+      }
+    }
     void Promise.resolve(telemetryIdPromise).then((id) => {
       if (typeof id !== 'string' || !id) return false;
       return telemetry.finish({
@@ -2159,7 +3344,7 @@ async function handle(req, res) {
         localErrorKind,
         upstreamProtocol,
         responseContentType,
-        responseModelId: telemetrySafeModel(effectiveResponseModelId),
+        responseModelId: effectiveResponseModelId,
         responseModelSource,
         stream,
         elapsedTotalMs,
@@ -2202,7 +3387,8 @@ async function handle(req, res) {
       if (aggregate.partial) res.setHeader('x-spoof-models-partial', 'true');
       return res.end(JSON.stringify({ object: 'list', data: aggregate.models.map((id) => ({ id, object: 'model', owned_by: aggregate.routes.get(id)?.providerId || cfg.id })) }));
     }
-    let headers = buildUpstreamHeaders(req, profile, cfg);
+    let codexId = null;
+    let headers = buildUpstreamHeaders(req, profile, cfg, codexId);
     let bodyBuf = null;
     let parsedBody = null;
 
@@ -2225,6 +3411,13 @@ async function handle(req, res) {
     if (!parsedBody && bodyBuf?.length) {
       try { parsedBody = JSON.parse(decodeBody(bodyBuf, req.headers).toString('utf8')); } catch (_) {}
     }
+    if (profile === PROFILES.codex && !codexId) {
+      const priorContentType = headers['content-type'];
+      codexId = codexIdentityFor(req.headers, parsedBody);
+      headers = buildUpstreamHeaders(req, profile, cfg, codexId);
+      if (priorContentType) headers['content-type'] = priorContentType;
+      if (bodyBuf?.length) headers['content-length'] = String(bodyBuf.length);
+    }
     if (!explicitProvider && parsedBody && typeof parsedBody === 'object' && typeof parsedBody.model === 'string') {
       const matched = await routeModelToProvider(parsedBody.model);
       if (matched) {
@@ -2243,10 +3436,38 @@ async function handle(req, res) {
           rerouted = true;
         }
         if (rerouted) {
-          headers = buildUpstreamHeaders(req, profile, cfg);
+          if (profile === PROFILES.codex) codexId = codexIdentityFor(req.headers, parsedBody);
+          headers = buildUpstreamHeaders(req, profile, cfg, codexId);
           headers['content-type'] = 'application/json';
           delete headers['content-encoding'];
           headers['content-length'] = String(bodyBuf.length);
+        }
+      }
+    }
+    if (!explicitProvider && parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
+      && isCompactionRequestBody(parsedBody)) {
+      const archiveRoute = await pickArchiveRoute(cfg, parsedBody.model).catch(() => null);
+      if (archiveRoute) {
+        const archiveCfg = activeConfig(archiveRoute.providerId);
+        if (archiveCfg && archiveCfg.upstream) {
+          const routeChanged = archiveCfg.id !== cfg.id || parsedBody.model !== archiveRoute.model;
+          if (archiveCfg.id !== cfg.id) {
+            cfg = archiveCfg;
+            profile = PROFILES[cfg.profile] || PROFILES.codex;
+            record.providerId = cfg.id;
+            target = buildTargetUrl(req.url, cfg);
+            record.target = target.toString();
+          }
+          if (parsedBody.model !== archiveRoute.model) parsedBody.model = archiveRoute.model;
+          if (routeChanged) {
+            if (profile === PROFILES.codex) codexId = codexIdentityFor(req.headers, parsedBody);
+            bodyBuf = Buffer.from(JSON.stringify(parsedBody), 'utf8');
+            headers = buildUpstreamHeaders(req, profile, cfg, codexId);
+            headers['content-type'] = 'application/json';
+            delete headers['content-encoding'];
+            headers['content-length'] = String(bodyBuf.length);
+            record.compactionArchiveRoute = archiveCfg.id + '/' + archiveRoute.model;
+          }
         }
       }
     }
@@ -2256,7 +3477,7 @@ async function handle(req, res) {
     cfg.token = await selectToken(cfg, parsedBody, req);
     cfg.tokenId = cfg.token ? cfg.apiKeys.find((key) => key.value === cfg.token)?.id || null : null;
     const rewritten = shouldRewrite(req.url, cfg) && parsedBody;
-    headers = buildUpstreamHeaders(req, profile, cfg);
+    headers = buildUpstreamHeaders(req, profile, cfg, codexId);
     if (rewritten) { delete headers['content-encoding']; headers['content-type'] = 'application/json'; }
     if (parsedBody && typeof parsedBody === 'object') {
       const applied = compact.applyToBody(parsedBody, cfg, req.url);
@@ -2275,13 +3496,73 @@ async function handle(req, res) {
         record.compactSkipped = applied.skipped;
       }
     }
+    // 格式归一化可能移除服务端续接标记，必须先判定这是不是完整历史。
+    const partialHistory = !!(parsedBody?.previous_response_id || parsedBody?.conversation ||
+      (Array.isArray(parsedBody?.input) && parsedBody.input.some(item => item?.type === 'item_reference')));
+    const originalSessionId = resolveSessionId(req.headers, parsedBody);
+    let codexBodyDirty = false;
+    let hostCompactionAggregate = false;
+    if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
+      && profile === PROFILES.codex && /\/responses\/?$/.test(String(req.url || '').split('?')[0])) {
+      if (!codexId) codexId = codexIdentityFor(req.headers, parsedBody);
+      const compactionRequest = isCompactionRequestBody(parsedBody);
+      if (compactionRequest && codexId) {
+        codexId.subagent = 'compact';
+        headers['x-openai-subagent'] = 'compact';
+      }
+      const rawAssistantCount = turnGuard.countAssistantTurns(parsedBody.input);
+      const guardSessionId = originalSessionId;
+      if (compactionRequest && guardSessionId) compactionRequestSessionId = guardSessionId;
+      if (!compactionRequest && !partialHistory && cfg.autoCompact) {
+        const foldKey = codexId.key && codexId.key !== 'anonymous' ? codexId.key : null;
+        if (guardSessionId && foldKey && postCompactionChecks.has(guardSessionId)) {
+          postCompactionChecks.delete(guardSessionId);
+          if (cfg.archiveProvider !== '' && rawAssistantCount >= config.nativeCompactInterval && rawAssistantCount > cfg.assistantKeepTail) {
+            const archived = await archiveAfterCompaction(parsedBody, cfg, foldKey).catch(() => null);
+            if (archived && archived.changed) {
+              codexBodyDirty = true;
+              record.assistantGuard = { before: archived.before, after: archived.after, limit: archived.limit, keepTail: archived.keepTail, archive: true };
+              stats.compacted = (stats.compacted || 0) + 1;
+            }
+          }
+        }
+        if (!codexBodyDirty && foldKey && turnGuard.applyToBody(parsedBody, cfg, { key: foldKey, reuseOnly: true }).changed) codexBodyDirty = true;
+      }
+      const inboundWantsStream = parsedBody.stream === true;
+      const normalized = codexBody.normalizeCodexResponsesBody(parsedBody, codexId, cfg);
+      if (normalized.changed) codexBodyDirty = true;
+      // 宿主压缩请求不带 stream（按 JSON 读响应）；上游只吃流式时照常流式请求，回给宿主前聚合成 JSON
+      if (compactionRequest && !inboundWantsStream) hostCompactionAggregate = true;
+    }
     const shouldInjectCodexInstructions = cfg.profile === 'codex' && req.method === 'POST'
       && String(req.url || '').split('?')[0] === '/v1/responses' && !cfg.rewriteBody
       && parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
       && (!Object.hasOwn(parsedBody, 'instructions') || parsedBody.instructions === '');
     if (shouldInjectCodexInstructions) parsedBody.instructions = "You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user's computer.";
     const contextHintInjected = parsedBody && typeof parsedBody === 'object' && injectContextHint(parsedBody, cfg, req.url);
-    if (shouldInjectCodexInstructions || contextHintInjected) {
+    if (res.destroyed) { notForwarded(); return; }
+    const path = req.url.split('?')[0];
+    if (req.method === 'POST' && originalSessionId && parsedBody && /\/(responses|chat\/completions|messages)\/?$/.test(path) && !isCompactionRequestBody(parsedBody)) {
+      const active = maintenanceRuns.get(originalSessionId);
+      if (active?.stopAccepted && !active.finished && sessionAssistantCounts.get(originalSessionId)?.waiting) {
+        notForwarded();
+        res.writeHead(409, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: { type: 'maintenance_pause', message: '正在等待本轮暂停确认。' } }));
+      }
+      const queued = compactionData.sessions[originalSessionId]?.pendingCompaction;
+      const previousLimit = sessionAssistantCounts.get(originalSessionId)?.limitedOperation || (queued?.limitAt && queued.operationId);
+      requestObservation = rememberAssistantCount(originalSessionId, parsedBody, cfg.id, partialHistory);
+      if (previousLimit) await cancelQueuedResume(originalSessionId, previousLimit, false);
+      const action = await prepareMaintenance(originalSessionId, requestObservation, parsedBody, path, res);
+      if (action === 'stopped') {
+        notForwarded();
+        if (res.destroyed) return;
+        res.writeHead(409, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: { type: 'maintenance_pause', message: '已请求暂停当前任务以压缩上下文。' } }));
+      }
+      if (action === 'hint') codexBodyDirty = true;
+    }
+    if (codexBodyDirty || shouldInjectCodexInstructions || contextHintInjected) {
       bodyBuf = Buffer.from(JSON.stringify(parsedBody), 'utf8');
       headers['content-type'] = 'application/json';
       delete headers['content-encoding'];
@@ -2311,7 +3592,11 @@ async function handle(req, res) {
     }).catch(() => null);
     upstreamAttemptStarted = true;
     stats.forwardingAttempts++;
+    stats.inFlight++;
+    res.once('close', finishForwarding);
+    publishStatus();
     let upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg, abortController.signal);
+    if (profile === PROFILES.codex) rememberCodexTurnState(upstreamRes, codexId, cfg);
     const upstreamProtocol = telemetryProtocolFor(target, cfg);
     let responseContentType = String(upstreamRes.headers['content-type'] || '');
     const failoverStatuses = new Set([401, 402, 403, 429]);
@@ -2332,13 +3617,14 @@ async function handle(req, res) {
         attempted.add(nextKey.id);
         cfg.token = nextKey.value;
         cfg.tokenId = nextKey.id;
-        headers = buildUpstreamHeaders(req, profile, cfg);
+        headers = buildUpstreamHeaders(req, profile, cfg, codexId);
         headers['content-type'] = 'application/json';
         delete headers['content-encoding'];
         if (bodyBuf) headers['content-length'] = String(bodyBuf.length);
         failovers.push({ from: failed.statusCode, keyId: nextKey.id });
         try {
           upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg, abortController.signal);
+          if (profile === PROFILES.codex) rememberCodexTurnState(upstreamRes, codexId, cfg);
         } catch (_) {
           upstreamRes = syntheticBodyResponse(failed, failed.body || Buffer.from('{}'), { ...(failed.headers || {}), 'content-length': String((failed.body || Buffer.from('{}')).length) });
           upstreamRes.statusCode = failed.statusCode;
@@ -2348,6 +3634,23 @@ async function handle(req, res) {
       }
       if (failovers.length) record.keyFailovers = failovers;
     }
+    if (hostCompactionAggregate && upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300
+      && responseContentType.includes('text/event-stream')) {
+      try {
+        const aggregated = await aggregateResponsesSse(upstreamRes);
+        const jsonHeaders = { ...(upstreamRes.headers || {}), 'content-type': 'application/json; charset=utf-8', 'content-length': String(aggregated.length) };
+        delete jsonHeaders['transfer-encoding'];
+        delete jsonHeaders['content-encoding'];
+        upstreamRes = syntheticBodyResponse(upstreamRes, aggregated, jsonHeaders);
+        responseContentType = String(upstreamRes.headers['content-type'] || '');
+        streamCompatibilityUpgrade = true;
+      } catch (e) {
+        const fallback = Buffer.from(JSON.stringify({ error: { code: 'compaction_aggregate_failed', message: '压缩响应聚合失败：' + e.message } }), 'utf8');
+        upstreamRes = syntheticBodyResponse({ statusCode: 502, transport: null }, fallback, { 'content-type': 'application/json; charset=utf-8', 'content-length': String(fallback.length) });
+        upstreamRes.statusCode = 502;
+        responseContentType = 'application/json; charset=utf-8';
+      }
+    }
     if (upstreamRes.statusCode === 400 && !isStream && parsedBody && typeof parsedBody === 'object'
       && /(^|\/)responses\/?$/.test(String(req.url || '').split('?')[0])) {
       const originalHeaders = { ...(upstreamRes.headers || {}) };
@@ -2355,12 +3658,13 @@ async function handle(req, res) {
         const originalBody = await bufferErrorResponse(upstreamRes);
         if (streamRequired(originalBody)) {
           const retryBody = Buffer.from(JSON.stringify({ ...parsedBody, stream: true }), 'utf8');
-          const retryHeaders = buildUpstreamHeaders(req, profile, cfg);
+          const retryHeaders = buildUpstreamHeaders(req, profile, cfg, codexId);
           retryHeaders['content-type'] = 'application/json';
           retryHeaders.accept = 'text/event-stream';
           delete retryHeaders['content-encoding'];
           retryHeaders['content-length'] = String(retryBody.length);
           const retry = await passthroughRequest(req, target, retryHeaders, retryBody, 600000, cfg, abortController.signal);
+          if (profile === PROFILES.codex) rememberCodexTurnState(retry, codexId, cfg);
           responseContentType = String(retry.headers['content-type'] || '');
           if (retry.statusCode >= 200 && retry.statusCode < 300 && responseContentType.includes('text/event-stream')) {
             const aggregated = await aggregateResponsesSse(retry);
@@ -2387,6 +3691,27 @@ async function handle(req, res) {
         responseContentType = 'application/json; charset=utf-8';
       }
     }
+    if (upstreamRes.statusCode >= 400 && upstreamRes.statusCode < 500 && parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
+      let turnLimitBody = null;
+      try { turnLimitBody = await bufferErrorResponse(upstreamRes); } catch (_) {}
+      if (turnLimitBody) {
+        let turnLimitText = '';
+        try { turnLimitText = decodeBody(turnLimitBody, upstreamRes.headers).toString('utf8'); } catch (_) { turnLimitText = turnLimitBody.toString('utf8'); }
+        if (isTurnLimitErrorText(turnLimitText)) {
+          record.turnLimitError = true;
+          const turnLimitSession = originalSessionId;
+          const recoverable = profile === PROFILES.codex && !!turnLimitSession && !compactionRequestSessionId;
+          void recordRuntimeLog('turn-limit-error', recoverable ? '上游报告轮数上限，检查自动恢复条件。' : '上游报告轮数上限，本次请求不启动自动恢复。', { assistantCount: sessionAssistantCounts.get(turnLimitSession)?.count ?? null });
+          if (recoverable && requestObservation && sessionAssistantCounts.get(turnLimitSession) === requestObservation &&
+              !await noteLimitDuringCompression(turnLimitSession, cfg.id, requestObservation)) {
+            if (sessionAssistantCounts.get(turnLimitSession) === requestObservation && requestObservation.waiting) {
+              await maybeBackgroundNativeCompact({ sessionId: turnLimitSession, providerId: cfg.id }, true);
+            }
+          }
+        }
+        upstreamRes = syntheticBodyResponse(upstreamRes, turnLimitBody, { ...(upstreamRes.headers || {}), 'content-length': String(turnLimitBody.length) });
+      }
+    }
     for (const name of ['x-litellm-upstream-model', 'x-litellm-response-model', 'x-upstream-model', 'x-model']) {
       const value = upstreamRes.headers[name];
       if (typeof value === 'string' && value.trim()) { headerResponseModelId = value.trim(); break; }
@@ -2409,9 +3734,9 @@ async function handle(req, res) {
         };
       }
     } else {
-      if (parsedBody && typeof parsedBody.model === 'string') {
+      if (parsedBody && typeof parsedBody.model === 'string' && !isCompactionRequestBody(parsedBody)) {
         await loadCompactionData();
-        await rememberSessionModel(sessionIdForModelRegistration(req.headers), cfg.id, parsedBody.model);
+        await rememberSessionModel(sessionIdForModelRegistration(req.headers, originalSessionId), cfg.id, parsedBody.model);
       }
     }
 
@@ -2473,10 +3798,23 @@ async function handle(req, res) {
         requiresProtocolCompletion: telemetryObserver.requiresProtocolCompletion,
       });
       record.outcome = outcome;
+      if (outcome === 'incomplete') record.incompleteReason = lastIncompleteReasonFor(parsedTelemetry, telemetryObserver, transportComplete);
       stats.forwardingOutcomes++;
       if (outcome === 'success') stats.forwarded++;
       else if (outcome === 'aborted') stats.upstreamAborted++;
-      else if (outcome === 'incomplete') stats.upstreamIncomplete++;
+      else if (outcome === 'incomplete') {
+        stats.upstreamIncomplete++;
+        recordIncompleteOutcome({
+          reason: !transportComplete ? 'transport_incomplete'
+            : parsedTelemetry.protocolComplete === false
+              ? (telemetryObserver.trace.oversizedEvents > 0 ? 'event_oversized' : (telemetryObserver.trace.events === 0 ? 'no_sse_events' : 'missing_terminal_event'))
+              : 'incomplete',
+          record, url: req.url, providerId: cfg.id, contentType: responseContentType, isSse,
+          protocolComplete: parsedTelemetry.protocolComplete, trace: telemetryObserver.trace,
+          statusCode: upstreamRes.statusCode,
+        });
+      }
+      if (compactionRequestSessionId && upstreamRes.statusCode < 400 && outcome === 'success') scheduleCompactionConfirm(compactionRequestSessionId);
       finishTelemetry({
         outcome,
         upstreamStatus: upstreamRes.statusCode,
@@ -2503,7 +3841,10 @@ async function handle(req, res) {
       record.outcome = outcome;
       stats.forwardingOutcomes++;
       if (outcome === 'aborted') stats.upstreamAborted++;
-      else if (outcome === 'incomplete') stats.upstreamIncomplete++;
+      else if (outcome === 'incomplete') {
+        stats.upstreamIncomplete++;
+        recordIncompleteOutcome({ reason: 'stream_error', record, url: req.url, providerId: cfg.id, contentType: responseContentType, isSse, statusCode: upstreamRes.statusCode, error: e.message });
+      }
       finishTelemetry({
         outcome,
         upstreamStatus: upstreamRes.statusCode,
@@ -2527,7 +3868,10 @@ async function handle(req, res) {
         record.outcome = outcome;
         stats.forwardingOutcomes++;
         if (outcome === 'aborted') stats.upstreamAborted++;
-        else if (outcome === 'incomplete') stats.upstreamIncomplete++;
+        else if (outcome === 'incomplete') {
+          stats.upstreamIncomplete++;
+          recordIncompleteOutcome({ reason: 'transport_incomplete', record, url: req.url, providerId: cfg.id, contentType: responseContentType, isSse, statusCode: upstreamRes.statusCode });
+        }
         finishTelemetry({
           outcome,
           upstreamStatus: upstreamRes.statusCode,
@@ -2751,6 +4095,7 @@ function probeConfigFingerprint(cfg, key) {
     upstream: cfg.upstream,
     proxy: cfg.proxy,
     profile: cfg.profile,
+    codexVersion: cfg.codexVersion,
     extraHeaders: cfg.extraHeaders,
     tokenMode: cfg.tokenMode,
     stripStainless: cfg.stripStainless,
@@ -2851,18 +4196,89 @@ const handlers = {
   },
   'hooks.compactionRunFinished': async (payload) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { logs: ['压缩观测：忽略无效 run.finished 事件'] };
-    await updateCompactionState(payload, false);
-    return { logs: ['压缩观测：已记录会话轮数；自动执行由活跃浮层在确认后触发'] };
+    const { sessionId, runId, status } = payload;
+    const run = maintenanceRuns.get(sessionId);
+    if (run && run.id === runId) run.finished = true;
+    observeOverlayRun(payload, false);
+    const seen = sessionAssistantCounts.get(sessionId);
+    await countTurnEvent(payload);
+    const accepted = await updateCompactionState(payload, false);
+    // 统计可以迟到，压缩动作只能由当前任务首次结束触发。
+    if (!accepted || (activeRunIds.has(sessionId) && activeRunIds.get(sessionId) !== runId) ||
+        sessionAssistantCounts.get(sessionId) !== seen || isCompactionWork(compactionData.sessions[sessionId], payload)) {
+      return { logs: ['压缩观测：忽略重复或非当前任务的结束事件'] };
+    }
+    const cancelled = status === 'cancelled' || status === 'canceled';
+    const handoff = run && run.id === runId && seen?.run === run && seen.waiting && seen.handoff && !run.tools.size && !run.uncertain;
+    const stopped = cancelled && handoff && seen.stop && await seen.stop;
+    if (cancelled && !stopped) {
+      waitingRetries.get(sessionId)?.();
+      if (seen) seen.waiting = false;
+      const pending = compactionData.sessions[sessionId]?.pendingCompaction;
+      if (pending?.limitAt) await cancelQueuedResume(sessionId, pending.operationId, true);
+      const paused = backgroundCompactionSessions.get(sessionId)?.paused;
+      if (paused) {
+        paused.resumeCancelled = true;
+        await failBackgroundCompaction(sessionId, '任务已取消，不再自动续接。');
+      }
+    }
+    if (seen?.stage && !stopped) seen.stage = null;
+    const lastRecovery = recoveryStates.get(sessionId);
+    if (status === 'success' && ['continued', 'failed', 'unconfirmed'].includes(lastRecovery?.state)) recoveryStates.delete(sessionId);
+    publishCompactionStatus(sessionId);
+    let background = null;
+    try {
+      if (!cancelled || stopped) {
+        const resume = stopped || (handoff && status === 'success' && autoProvider(seen.providerId)?.autoCompact && await checkHandoffMessages(sessionId, seen, true));
+        if (sessionAssistantCounts.get(sessionId) === seen && (!run || maintenanceRuns.get(sessionId) === run)) {
+          background = await maybeBackgroundNativeCompact(payload, false, resume ? seen : null);
+        }
+      }
+    } catch (error) { await recordRuntimeLog('background-compact-error', error); }
+    return { logs: [background ? '压缩观测：已记录会话轮数；后台监控已向会话发送 /compress' : '压缩观测：已记录会话轮数'] };
+  },
+  'hooks.compactionToolStarted': async (payload) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { logs: ['统计观测：忽略无效 tool.started 事件'] };
+    trackMaintenanceTool(payload, true);
+    await countToolEvent(payload, true);
+    return { logs: ['统计观测：已记录一次工具调用'] };
+  },
+  'hooks.compactionToolFinished': async (payload) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { logs: ['统计观测：忽略无效 tool.finished 事件'] };
+    trackMaintenanceTool(payload, false);
+    await countToolEvent(payload);
+    return { logs: ['统计观测：已记录一次工具调用结果'] };
+  },
+  'hooks.compactionRequestFinished': async (payload) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { logs: ['统计观测：忽略无效 request.finished 事件'] };
+    await countRequestEvent(payload);
+    return { logs: ['统计观测：已记录一次模型请求'] };
   },
   'hooks.compactionConfirmed': async (payload) => {
     if (!payload || payload.compacted !== true) return { logs: ['压缩观测：事件未提供 compacted=true，未标记成功'] };
-    await updateCompactionState(payload, true);
-    return { logs: ['压缩观测：已收到 agent.compaction 的 compacted=true 确认'] };
+    const confirmedSessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length > 0 && payload.sessionId.length <= 256 ? payload.sessionId : null;
+    const continued = confirmedSessionId && await confirmCompaction(payload);
+    return { logs: [continued ? '压缩观测：已收到 agent.compaction 的 compacted=true 确认，并已发送「继续」' : '压缩观测：已收到 agent.compaction 的 compacted=true 确认'] };
   },
   'hooks.boot': async (payload = {}) => {
     try {
       const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length > 0 && payload.sessionId.length <= 256 ? payload.sessionId : null;
-      if (sessionId) overlaySessionId = sessionId;
+      if (sessionId) observeOverlayRun(payload, true);
+      if (sessionId && payload.scope !== 'subagent') followOverlaySession(sessionId);
+      if (sessionId && typeof payload.runId === 'string' && payload.runId && activeRunIds.get(sessionId) !== payload.runId) {
+        activeRunIds.delete(sessionId);
+        activeRunIds.set(sessionId, payload.runId);
+        maintenanceRuns.set(sessionId, { id: payload.runId, tools: new Set(), completedTools: 0 });
+        if (activeRunIds.size > 512) {
+          const oldest = activeRunIds.keys().next().value;
+          activeRunIds.delete(oldest);
+          maintenanceRuns.delete(oldest);
+        }
+        const seen = sessionAssistantCounts.get(sessionId);
+        if (seen) seen.waiting = false;
+        waitingRetries.get(sessionId)?.();
+        await preparingCompactions.get(sessionId)?.();
+      }
       shuttingDown = false;
       recoveryTimer = null;
       await loadRuntimeLogs();
@@ -2875,7 +4291,7 @@ const handlers = {
       if (!last || last.pid !== process.pid) await recordRuntimeLog('process-started', '插件运行进程启动', { pid: process.pid });
       const r = await ensureAutoStart();
       scheduleHostModelSync(1200);
-      const overlay = await restoreOverlay();
+      const overlay = await queueOverlay(restoreOverlay);
       if (sessionId) publishStatus();
       return { ok: true, ...r, overlay };
     } catch (e) {
@@ -2884,7 +4300,7 @@ const handlers = {
     }
   },
   'hooks.stop': async () => {
-    overlayActive = false;
+    markOverlayClosed();
     shuttingDown = true;
     clearTimeout(recoveryTimer);
     recoveryTimer = null;
@@ -2941,8 +4357,7 @@ const handlers = {
   'tools.config': async (args) => {
     await configLoad();
     const next = JSON.parse(JSON.stringify(config));
-    let removedProviderIds = [];
-    const keys = ['port', 'host', 'autoStart', 'authEnabled', 'authMode', 'authToken', 'authUser', 'authPass', 'authHeader', 'providerApiKey', 'defaultProviderId', 'compactEnabled', 'nativeCompactInterval', 'compactMaxTurns', 'compactKeepTail', 'compactHandoff', 'toolOutputTrim', 'toolOutputTrimChars', 'toolOutputKeepRecent', 'contextHint', 'contextHintInterval'];
+    const keys = ['port', 'host', 'autoStart', 'authEnabled', 'authMode', 'authToken', 'authUser', 'authPass', 'authHeader', 'providerApiKey', 'defaultProviderId', 'compactEnabled', 'nativeCompactInterval', 'nativeCompactBackground', 'compactMaxTurns', 'compactKeepTail', 'assistantTurnLimit', 'assistantKeepTail', 'compactHandoff', 'toolOutputTrim', 'toolOutputTrimChars', 'toolOutputKeepRecent', 'contextHint', 'contextHintInterval'];
     for (const key of keys) {
       if (args[key] === undefined || args[key] === null) continue;
       if (['authToken', 'authPass', 'providerApiKey'].includes(key) && args[key] === '****') continue;
@@ -2958,8 +4373,6 @@ const handlers = {
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(next.authHeader)) throw new Error('鉴权头名称无效');
     if (args.providers !== undefined) {
       next.providers = providers.normalizeProviders(args.providers, config.providers, Object.keys(PROFILES));
-      const remaining = new Set(next.providers.map((provider) => provider.id));
-      removedProviderIds = config.providers.filter((provider) => !remaining.has(provider.id)).map((provider) => provider.id);
     } else if ([...providers.FIELDS, 'token'].some((key) => key in args)) {
       const p = next.providers.find((p) => p.id === next.defaultProviderId);
       if (!p) throw new Error('请先添加供应商');
@@ -2972,10 +4385,15 @@ const handlers = {
     if (next.authEnabled && !(next.authMode === 'basic' ? next.authUser && next.authPass : next.authToken)) throw new Error('启用鉴权需要填写凭据');
     if (typeof next.compactEnabled !== 'boolean') throw new Error('compactEnabled 必须为布尔值');
     if (!Number.isInteger(next.nativeCompactInterval) || next.nativeCompactInterval < 1 || next.nativeCompactInterval > 1000) throw new Error('原生压缩轮数阈值必须是 1 到 1000 的整数');
+    if (typeof next.nativeCompactBackground !== 'boolean') throw new Error('nativeCompactBackground 必须为布尔值');
     next.compactMaxTurns = Number(next.compactMaxTurns);
     next.compactKeepTail = Number(next.compactKeepTail);
     if (!Number.isInteger(next.compactMaxTurns) || next.compactMaxTurns < 11 || next.compactMaxTurns > 99) throw new Error('压缩触发条数必须是 11 到 99 的整数');
     if (!Number.isInteger(next.compactKeepTail) || next.compactKeepTail < 6 || next.compactKeepTail >= next.compactMaxTurns) throw new Error('压缩保留条数必须是 6 到触发条数减 1 之间的整数');
+    next.assistantTurnLimit = Number(next.assistantTurnLimit);
+    next.assistantKeepTail = Number(next.assistantKeepTail);
+    if (!Number.isInteger(next.assistantTurnLimit) || next.assistantTurnLimit < 21 || next.assistantTurnLimit > 99) throw new Error('100 轮守卫触发条数必须是 21 到 99 的整数');
+    if (!Number.isInteger(next.assistantKeepTail) || next.assistantKeepTail < 6 || next.assistantKeepTail >= next.assistantTurnLimit) throw new Error('100 轮守卫保留条数必须是 6 到触发条数减 1 之间的整数');
     if (typeof next.compactHandoff !== 'string' || next.compactHandoff.length > 8192) throw new Error('重要事实最多 8192 字符');
     if (typeof next.contextHint !== 'boolean') throw new Error('contextHint 必须为布尔值');
     next.contextHintInterval = Number(next.contextHintInterval);
@@ -2987,9 +4405,8 @@ const handlers = {
     if (!Number.isInteger(next.toolOutputKeepRecent) || next.toolOutputKeepRecent < 0 || next.toolOutputKeepRecent > 40) throw new Error('最近豁免条数必须是 0 到 40 的整数');
     const restart = next.port !== config.port || next.host !== config.host;
     const resume = next.autoStart && !config.autoStart;
-    const saveConfig = async () => { await cfgSave(next); config = next; };
-    if (removedProviderIds.length) await siteAccounts.withProviderUpdate(next.providers.map((provider) => provider.id), saveConfig);
-    else await saveConfig();
+    await cfgSave(next);
+    config = next;
     publishCompactionStatus(compactionStatus.sessionId);
     if (resume) manuallyStopped = false;
     if (startPromise) await startPromise.catch(() => {});
@@ -3004,6 +4421,7 @@ const handlers = {
   },
   'ui.getState': async (args = {}) => {
     await configLoad();
+    await overlayPrefLoad();
     try { await loadCompactionData(); }
     catch (error) {
       compactionStatus.state = 'state_error_disabled';
@@ -3023,6 +4441,7 @@ const handlers = {
       hostModelSync: { ...hostModelSyncState },
       hostModels: [...(await loadHostSyncedModels())].sort(),
       overlayActive,
+      overlayAlways,
       sessionId: requestedSessionId,
       compaction: requestedCompaction,
       sessionModel: requestedCompaction.model,
@@ -3030,80 +4449,42 @@ const handlers = {
       telemetry: await telemetry.summary(),
       config: publicConfig(),
       profiles: Object.keys(PROFILES).map((k) => ({ id: k, label: PROFILES[k].label, userAgent: PROFILES[k].userAgent })),
+      codexLatestVersion: providers.CODEX_LATEST_VERSION,
+      codexVersions: providers.CODEX_VERSION_OPTIONS,
     };
   },
   'overlay.message': async (args) => {
     const message = args.payload || args.message || args;
+    if (message.type === 'sessionTitle') return sendOverlayTitle(message);
+    if (message.type === 'sessionList' || message.type === 'sessionSelect') return sendOverlaySessions(message);
     if (message.type === 'ready') {
-      overlayActive = true;
+      markOverlayOpen(message.overlayId ?? args.overlayId);
       publishStatus();
       return { ok: true };
     }
     if (message.type === 'closed') {
-      overlayActive = false;
+      markOverlayClosed();
       publishStatus();
       return { ok: true };
     }
     return { ok: false };
   },
-  'ui.overlay.toggle': async (args = {}) => {
-    await configLoad();
-    if (typeof args.sessionId === 'string' && args.sessionId.length > 0 && args.sessionId.length <= 256) overlaySessionId = args.sessionId;
-    if (overlayActive) {
-      try {
-        await hostCall('host.overlay.close', { surface: 'runtime-panel' });
-      } finally {
-        overlayActive = false;
-      }
-      await overlayPrefSave(false).catch(() => {});
+  'ui.overlay.bindSession': async ({ sessionId, slot }) => {
+    if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 256) throw new Error('未取得当前会话。');
+    await loadCompactionData();
+    if (slot === 'chat.session.menu') {
+      await queueOverlay(() => toggleOverlay({ sessionId }, true)).finally(publishStatus);
     } else {
-      overlayActive = true;
-      try {
-        await hostCall('host.overlay.create', { surface: 'runtime-panel', visibilityPolicy: 'foreground' });
-      } catch (error) {
-        overlayActive = false;
-        publishStatus();
-        throw error;
-      }
-      await overlayPrefSave(true).catch(() => {});
+      followOverlaySession(sessionId);
+      publishStatus();
     }
-    publishStatus();
-    return { ok: true, overlayActive };
+    return { ok: true, message: '聚流已跟随此会话' };
   },
-  'ui.site.settings': async () => {
-    const raw = await siteCheckinSettingsStore.read();
-    if (!raw) return { enabled: false, mode: 'daily', time: '09:00', lastAttemptDate: null };
-    let settings;
-    try { settings = JSON.parse(raw); } catch (_) { throw new Error('签到设置损坏，已保留原文件'); }
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings)
-      || typeof settings.enabled !== 'boolean' || !['daily', 'time'].includes(settings.mode)
-      || !/^([01]\d|2[0-3]):[0-5]\d$/.test(settings.time)
-      || (settings.lastAttemptDate !== null && typeof settings.lastAttemptDate !== 'string')) throw new Error('签到设置格式无效，已保留原文件');
-    return { enabled: settings.enabled, mode: settings.mode, time: settings.time, lastAttemptDate: settings.lastAttemptDate };
+  'ui.overlay.toggle': (args = {}) => queueOverlay(() => toggleOverlay(args)).finally(publishStatus),
+  'ui.overlay.setAlways': async ({ enabled }) => {
+    if (typeof enabled !== 'boolean') throw new Error('悬浮窗显示范围开关必须为布尔值');
+    return queueOverlay(() => setOverlayAlways(enabled)).finally(publishStatus);
   },
-  'ui.site.settingsSave': async (args) => {
-    if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length !== 1 || !args.settings || typeof args.settings !== 'object' || Array.isArray(args.settings)
-      || Object.keys(args.settings).some((key) => !['enabled', 'mode', 'time', 'lastAttemptDate'].includes(key))) throw new Error('签到设置参数无效');
-    const { enabled, mode, time, lastAttemptDate = null } = args.settings;
-    if (typeof enabled !== 'boolean' || !['daily', 'time'].includes(mode)
-      || typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)
-      || (lastAttemptDate !== null && (typeof lastAttemptDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(lastAttemptDate)))) throw new Error('签到设置值无效');
-    const settings = { enabled, mode, time, lastAttemptDate };
-    await siteCheckinSettingsStore.write(JSON.stringify(settings));
-    return settings;
-  },
-  'ui.site.sites': async (args) => { await configLoad(); return siteAccounts.siteList(args || {}); },
-  'ui.site.siteSave': async (args) => { await configLoad(); return siteAccounts.siteSave(args || {}); },
-  'ui.site.siteDelete': async (args) => siteAccounts.siteRemove(args || {}),
-  'ui.site.accounts': async (args) => { await configLoad(); return siteAccounts.accounts(args || {}); },
-  'ui.site.accountSave': async (args) => { await configLoad(); return siteAccounts.save(args || {}); },
-  'ui.site.accountDelete': async (args) => siteAccounts.remove(args || {}),
-  'ui.site.login': async (args) => siteAccounts.login(args || {}),
-  'ui.site.refresh': async (args) => siteAccounts.refresh(args || {}),
-  'ui.site.claim': async (args) => siteAccounts.claim(args || {}),
-  'ui.site.browserStatus': async (args) => siteAccounts.recordBrowserStatus(args || {}),
-  'ui.site.browserIdentity': async (args) => siteAccounts.verifyBrowserIdentity(args || {}),
-  'ui.site.browserCredential': async (args) => siteAccounts.browserCredential(args || {}),
   'ui.saveConfig': async (args) => handlers['tools.config'](args || {}),
   'ui.syncHostModels': async () => {
     await configLoad();
@@ -3234,6 +4615,9 @@ const handlers = {
     stats.lastUpstreamStatus = null;
     stats.recent.length = 0;
     stats.lastError = null;
+    stats.incompleteReasons = {};
+    stats.lastIncomplete = null;
+    publishStatus();
     return { ok: true };
   },
 };
@@ -3248,7 +4632,9 @@ function handleHostRequest(id, method, params) {
   if (typeof params.handler !== 'string') {
     return send({ jsonrpc: '2.0', id, error: { code: 'HANDLER_NOT_FOUND', message: 'handler 无效' } });
   }
-  if ((params.handler.startsWith('ui.site.') || params.handler === 'ui.telemetry.query' || params.handler === 'ui.compactionRun') && method !== 'ui.invoke') {
+  const overlayMessage = params.handler === 'overlay.message' && (params.args?.payload || params.args?.message || params.args);
+  const sessionPicker = overlayMessage?.type === 'sessionList' || overlayMessage?.type === 'sessionSelect';
+  if ((sessionPicker || params.handler === 'ui.telemetry.query' || params.handler === 'ui.compactionRun' || params.handler === 'ui.overlay.bindSession' || params.handler === 'ui.overlay.setAlways') && method !== 'ui.invoke') {
     return send({ jsonrpc: '2.0', id, error: { code: 'FORBIDDEN', message: '该操作仅允许从插件页面发起' } });
   }
   const fn = handlers[params.handler];

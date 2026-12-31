@@ -31,20 +31,20 @@ function installPreview(providerApi, createPlan) {
   const provider = (id, name, upstream, extra = {}) => ({
     id, name, upstream, apiType: 'auto', apiKeys: [{ id: 'key-1', value: 'example-only-not-a-credential' }],
     profile: 'codex', tokenMode: 'bearer', extraHeaders: {}, stripStainless: true, rewriteBody: false,
-    nativeCompact: false, continueInNewSession: false, proxyCompact: false, compactEnabled: false,
+    autoCompact: false, continueInNewSession: false, proxyCompact: false, compactEnabled: false,
     modelFeatures: {}, proxy: '', ...extra,
   });
   let config = {
     port: 8788, host: '127.0.0.1', autoStart: false, authEnabled: false, authMode: 'bearer',
     authToken: '', authUser: 'muse', authPass: '', authHeader: 'x-api-key', providerApiKey: '',
-    defaultProviderId: 'default', compactEnabled: false, nativeCompactInterval: 100,
+    defaultProviderId: 'default', compactEnabled: false, nativeCompactInterval: 90,
     compactMaxTurns: 85, compactKeepTail: 70, compactHandoff: '', toolOutputTrim: true,
     toolOutputTrimChars: 6000, toolOutputKeepRecent: 15, contextHint: true, contextHintInterval: 10,
     removeHeaders: ['host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding'],
     providers: [
       provider('default', '示例供应商', 'https://gateway.example/v1', {
         apiKeys: [{ id: 'key-1', value: 'example-only-key-one' }, { id: 'key-2', value: 'example-only-key-two' }],
-        nativeCompact: true, proxyCompact: true,
+        autoCompact: true, proxyCompact: true,
       }),
       provider('backup', '备用示例', 'https://backup.example/v1', { apiType: 'responses', continueInNewSession: true }),
     ],
@@ -52,7 +52,7 @@ function installPreview(providerApi, createPlan) {
   let running = true, manuallyStopped = false, overlayOpen = false;
   let overlaySize = { width: 48, height: 48 }, overlayVisibility = 'foreground';
   let stats = {
-    startedAt: '2026-12-01T08:00:00Z', requests: 183, forwarded: 179, clientErrors: 0,
+    startedAt: '2026-12-01T08:00:00Z', requests: 183, forwarded: 179, clientErrors: 0, inFlight: 0,
     upstreamErrors: 4, compacted: 61, trimmed: 14, lastStatus: 200, lastUpstreamStatus: 200,
     lastError: { message: '示例：上游响应 HTTP 429' },
     recent: [
@@ -81,17 +81,28 @@ function installPreview(providerApi, createPlan) {
   window.overlayResizes = [];
   window.dragRegions = [];
   const configured = () => config.providers.some(item => item.upstream);
+  const demoSessions = [
+    {sessionId:'preview-example-session',title:'示例会话',scope:'main',parentSessionId:null,assistantCount:24,running:true},
+    {sessionId:'preview-child-a',title:'界面检查',scope:'subagent',parentSessionId:'preview-example-session',assistantCount:36,running:true},
+    {sessionId:'preview-child-b',title:'回归测试',scope:'subagent',parentSessionId:'preview-example-session',assistantCount:12,running:false},
+  ];
+  let selectedSession='preview-example-session';
   function state(args = {}) {
-    const sessionId = Object.hasOwn(args, 'sessionId') ? args.sessionId : 'preview-example-session';
-    const p = config.providers.find(item => item.id === config.defaultProviderId);
-    const model = sessionId === 'preview-example-session' && p ? {
-      providerId: p.id, modelId: models[0], nativeCompact: p.nativeCompact,
+    const sessionId = Object.hasOwn(args, 'sessionId') ? args.sessionId : selectedSession;
+    const demo=demoSessions.find(s=>s.sessionId===sessionId);
+    const publicConfig = providerApi.redactConfig(config);
+    const p = publicConfig.providers.find(item => item.id === config.defaultProviderId);
+    const model = demo && p ? {
+      providerId: p.id, modelId: models[0], nativeCompact: p.autoCompact,
       continueInNewSession: p.continueInNewSession, proxyCompact: p.proxyCompact,
     } : null;
-    const rounds = model ? 24 : 0, thresholdReached = rounds >= config.nativeCompactInterval;
+    const rounds = model ? 7 : 0, assistantCount = model ? demo.assistantCount : null;
+    const thresholdReached = assistantCount !== null && assistantCount >= config.nativeCompactInterval;
     const compaction = {
       state: thresholdReached ? 'threshold_blocked_unverified' : 'unverified_disabled', sessionId: sessionId || null, rounds,
-      threshold: config.nativeCompactInterval, thresholdReached, lastConfirmedAt: null,
+      assistantCount, threshold: config.nativeCompactInterval, thresholdReached, autoCompact: model ? p.autoCompact : null,
+      recovery: null, lastConfirmedAt: null,
+      turnStats: model ? { scope: demo.scope, turns: 8, successfulTurns: rounds, modelRequests: 26, toolCalls: 10 } : null,
       lastRunId: model ? 'preview-example-run' : null, lastConfirmedRunId: null, model,
     };
     let host = config.host;
@@ -100,17 +111,17 @@ function installPreview(providerApi, createPlan) {
     return clone({
       running, port: running ? config.port : null, localBaseUrl: running ? 'http://' + host + ':' + config.port + '/v1' : null,
       note: null, credential: { key: config.providerApiKey || null, hint: config.providerApiKey ? '示例本地访问密钥' : null },
-      overlayActive: overlayOpen, compaction, sessionModel: model, stats, config: providerApi.redactConfig(config), profiles,
+      overlayActive: overlayOpen, overlayAlways: overlayVisibility === 'always', sessionId, compaction, sessionModel: model, stats, config: publicConfig, profiles,
       ...statePatch,
     });
   }
   function publish() {
     const snapshot = state();
-    const { running, port, localBaseUrl, overlayActive, compaction, sessionModel, stats } = snapshot;
-    const payload = { running, port, localBaseUrl, defaultProviderId: config.defaultProviderId, overlayActive, compaction, sessionModel, stats };
+    const { running, port, localBaseUrl, overlayActive, sessionId, compaction, sessionModel, stats } = snapshot;
+    const payload = { running, port, localBaseUrl, defaultProviderId: config.defaultProviderId, overlayActive, sessionId, compaction, sessionModel, stats };
     for (const callback of events) callback({ name: 'proxy.status.changed', payload: clone(payload) });
-    const { requests, forwarded, upstreamErrors, compacted, trimmed, lastError } = stats;
-    const overlayPayload = { ...payload, stats: { requests, forwarded, upstreamErrors, compacted, trimmed, lastError } };
+    const { requests, forwarded, inFlight, upstreamErrors, clientErrors, lastError } = stats;
+    const overlayPayload = { ...payload, stats: { requests, forwarded, inFlight, upstreamErrors, clientErrors, lastError } };
     delete overlayPayload.overlayActive;
     for (const callback of overlayEvents) callback({ type: 'state', payload: clone(overlayPayload) });
     return snapshot;
@@ -174,248 +185,6 @@ function installPreview(providerApi, createPlan) {
     statePatch = {};
     const result = publish();
     return { ok: true, running: result.running, port: result.port, localBaseUrl: result.localBaseUrl, config: result.config };
-  }
-  const SITE_TYPES = ['openminds', 'casa', 'apifuli', 'omniai', 'xingchi', 'king', 'agentrouter', 'custom'];
-  const SITE_STATES = ['not_checked', 'needs_login', 'claimable', 'claimed', 'paused', 'balance_full', 'unknown', 'query_failed', 'result_pending'];
-  const SITE_ID = /^site_[a-z0-9]{1,64}$/, ACCOUNT_ID = /^acct_[a-z0-9]{1,64}$/, PROVIDER_ID = /^[a-z][a-z0-9-]{0,63}$/;
-  let siteSequence = 0, siteSettings = { enabled: false, mode: 'daily', time: '09:00' };
-  let siteRecords = [], siteAccounts = [];
-  const siteCredentials = new Map();
-  function fail(code) { const error = Error(code); error.code = code; throw error; }
-  function siteDefaults() {
-    const definitions = [
-      ['claimable', '可签到示例', 'https://claimable.example', 'custom', 'default'],
-      ['claimed', '已签到示例', 'https://claimed.example', 'custom', 'default'],
-      ['needs_login', '待登录示例', 'https://login.example', 'openminds', 'backup'],
-      ['query_failed', '查询失败示例', 'https://failed.example', 'custom', null],
-      ['result_pending', '待确认示例', 'https://pending.example', 'custom', null],
-      ['unknown', '未知状态示例', 'https://unknown.example', 'custom', null],
-      ['needs_login', 'AgentRouter 示例', 'https://agent.example', 'agentrouter', null],
-    ];
-    siteRecords = definitions.map(([, label, origin, siteType, providerId], index) => ({
-      siteId: 'site_example' + (index + 1), providerId, siteType, label, origin, manualPath: '/checkin.example',
-      ...(siteType === 'custom' ? { config: {
-        status: { method: 'GET', path: '/api/status' }, claim: { method: 'POST', path: '/api/claim' },
-        tokenMode: 'bearer', fields: { canClaim: 'data.can_claim', claimed: 'data.claimed' },
-      } } : {}),
-    }));
-    siteRecords.push({ siteId: 'site_exampleempty', providerId: null, siteType: 'custom', label: '空站点示例', origin: 'https://empty.example', manualPath: '/', config: clone(siteRecords[0].config) });
-    siteAccounts = definitions.map(([state, label, , siteType, providerId], index) => ({
-      id: 'acct_example' + (index + 1), siteId: 'site_example' + (index + 1), providerId, siteType,
-      label, loginMethod: siteType === 'custom' ? 'token' : 'password', loginName: 'p***@example.com',
-      hasCredential: true, hasSession: siteType === 'custom' && !['needs_login', 'not_checked'].includes(state),
-      capability: 'supported', state, statusSource: 'api',
-      cache: {
-        state, checkedAt: '2026-12-01T08:00:00.000Z', status: null, dashboard: {},
-        errors: state === 'query_failed' ? { status: 'network_error' } : state === 'needs_login' ? { login: 'auth_required' } : {},
-        nextResetAt: null, resetBasis: 'unknown', source: 'api',
-      },
-    }));
-    siteCredentials.clear();
-    for (const account of siteAccounts) siteCredentials.set(account.id, account.siteType === 'custom'
-      ? { token: 'example-only-not-a-credential' }
-      : { login: 'person@example.com', password: 'example-only-not-a-password' });
-    siteSettings = { enabled: false, mode: 'daily', time: '09:00' };
-    siteSequence = 0;
-  }
-  siteDefaults();
-  function siteById(id) {
-    if (typeof id !== 'string' || !SITE_ID.test(id)) fail('input_invalid');
-    const site = siteRecords.find(item => item.siteId === id);
-    if (!site) fail('site_not_found');
-    return site;
-  }
-  function accountById(id) {
-    if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) fail('input_invalid');
-    const account = siteAccounts.find(item => item.id === id);
-    if (!account) fail('account_not_found');
-    return account;
-  }
-  function maskLogin(value) {
-    if (typeof value !== 'string' || !value) return '';
-    const at = value.indexOf('@');
-    return at > 0 ? value[0] + '***' + value.slice(at) : value[0] + '***';
-  }
-  function accountView(account) {
-    const site = siteById(account.siteId), credential = siteCredentials.get(account.id) || {};
-    return clone({
-      id: account.id, accountId: account.id, siteId: account.siteId, providerId: site.providerId,
-      siteType: site.siteType, label: account.label, loginMethod: site.siteType === 'custom' ? 'token' : 'password',
-      loginName: maskLogin(credential.login), hasCredential: !!(credential.login || credential.token || credential.sessionToken || credential.refreshToken),
-      hasSession: !!(credential.sessionToken || credential.token), capability: 'supported', state: account.state,
-      statusSource: account.cache?.source || null, cache: account.cache || null,
-      browserUrl: site.origin + site.manualPath, manualUrl: site.origin + site.manualPath,
-      ...(['needs_login', 'query_failed', 'result_pending', 'unknown'].includes(account.state) ? {
-        error: account.state === 'needs_login' ? 'auth_required' : account.state === 'query_failed' ? 'network_error' : undefined,
-        submitError: account.state === 'result_pending' ? 'timeout' : null,
-        manualRequired: ['query_failed', 'result_pending', 'unknown'].includes(account.state),
-      } : {}),
-    });
-  }
-  function siteView(site) {
-    return clone({ ...site, id: site.siteId, browserUrl: site.origin + site.manualPath, manualUrl: site.origin + site.manualPath,
-      accounts: siteAccounts.filter(account => account.siteId === site.siteId).map(accountView) });
-  }
-  function cleanText(value, maximum, code = 'input_invalid') {
-    if (typeof value !== 'string' || !value.trim() || value.length > maximum || /[\u0000-\u001f\u007f]/.test(value)) fail(code);
-    return value.trim();
-  }
-  function cleanPath(value) {
-    if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\s\u0000-\u001f]/.test(value) || value.includes('#')) fail('site_invalid');
-    return value;
-  }
-  function cleanOrigin(value) {
-    let url;
-    try { url = new URL(String(value || '').trim()); } catch (_) { fail('site_invalid'); }
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) fail('site_invalid');
-    return url.origin;
-  }
-  function cleanRequest(value, code = 'site_invalid') {
-    checkInput(value, ['method', 'path', 'body'], ['method', 'path']);
-    if (!['GET', 'POST'].includes(value.method) || value.body !== undefined && value.method !== 'POST') fail(code);
-    return { method: value.method, path: cleanPath(value.path), ...(value.body === undefined ? {} : { body: clone(value.body) }) };
-  }
-  function cleanSiteConfig(value) {
-    checkInput(value, ['status', 'claim', 'loginPath', 'tokenMode', 'fields'], ['status', 'claim', 'tokenMode', 'fields']);
-    if (!['bearer', 'x-api-key'].includes(value.tokenMode)) fail('site_invalid');
-    checkInput(value.fields, ['canClaim', 'claimed', 'enabled', 'reward', 'nextReset'], []);
-    if (!value.fields.canClaim && !value.fields.claimed) fail('site_invalid');
-    for (const field of Object.values(value.fields)) if (typeof field !== 'string' || field.length > 256 || !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(field) || field.split('.').some(key => ['__proto__', 'prototype', 'constructor'].includes(key))) fail('site_invalid');
-    return {
-      status: cleanRequest(value.status), claim: value.claim === null ? null : cleanRequest(value.claim),
-      ...(value.loginPath === undefined ? {} : { loginPath: cleanPath(value.loginPath) }),
-      tokenMode: value.tokenMode, fields: clone(value.fields),
-    };
-  }
-  function normalizeSite(value) {
-    checkInput(value, ['siteId', 'providerId', 'siteType', 'label', 'origin', 'manualPath', 'config', 'learnedClaim'], ['siteType', 'label', 'origin']);
-    if (value.siteId !== undefined && (typeof value.siteId !== 'string' || !SITE_ID.test(value.siteId))) fail('site_invalid');
-    if (!SITE_TYPES.includes(value.siteType)) fail('site_invalid');
-    const providerId = value.providerId ?? null;
-    if (providerId !== null && (typeof providerId !== 'string' || !PROVIDER_ID.test(providerId) || !config.providers.some(item => item.id === providerId))) fail('site_invalid');
-    const origin = cleanOrigin(value.origin);
-    const site = {
-      siteId: value.siteId || 'site_preview' + (++siteSequence), providerId, siteType: value.siteType,
-      label: cleanText(value.label, 80, 'site_invalid'), origin, manualPath: cleanPath(value.manualPath || '/'),
-    };
-    if (site.siteType === 'custom') site.config = cleanSiteConfig(value.config);
-    else if (value.config !== undefined) fail('site_invalid');
-    if (value.learnedClaim !== undefined && value.learnedClaim !== null) {
-      checkInput(value.learnedClaim, ['origin', 'method', 'path', 'body'], ['origin', 'method', 'path']);
-      if (value.learnedClaim.origin !== origin || value.learnedClaim.method !== 'POST') fail('site_invalid');
-      site.learnedClaim = { origin, method: 'POST', path: cleanPath(value.learnedClaim.path), ...(value.learnedClaim.body === undefined ? {} : { body: clone(value.learnedClaim.body) }) };
-    }
-    return site;
-  }
-  function saveSite(args) {
-    checkInput(args, ['site'], ['site']);
-    const next = normalizeSite(args.site), current = args.site.siteId === undefined ? null : siteById(next.siteId);
-    if (current) {
-      const attached = siteAccounts.filter(account => account.siteId === current.siteId);
-      if (attached.length && (current.origin !== next.origin || current.siteType !== next.siteType || current.providerId !== next.providerId && current.providerId !== null)) fail('site_has_accounts');
-    }
-    if (current) siteRecords = siteRecords.map(site => site.siteId === current.siteId ? next : site);
-    else siteRecords.push(next);
-    if (current?.providerId === null && next.providerId) for (const account of siteAccounts) if (account.siteId === next.siteId) account.providerId = next.providerId;
-    return siteView(next);
-  }
-  function cleanCredential(siteType, value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) fail('credential_invalid');
-    const allowed = ['custom', 'openminds', 'xingchi'].includes(siteType)
-      ? ['login', 'password', 'sessionToken', 'refreshToken', ...(siteType === 'custom' ? ['token'] : [])]
-      : ['login', 'password'];
-    checkInput(value, allowed, []);
-    const credential = {};
-    if (value.login !== undefined || value.password !== undefined) {
-      credential.login = cleanText(value.login, 320, 'credential_invalid');
-      credential.password = cleanText(value.password, 4096, 'credential_invalid');
-      if (/[*＊•●]/.test(credential.login) || /^[*＊•●]+$/.test(credential.password)) fail('credential_invalid');
-    }
-    for (const field of ['sessionToken', 'refreshToken', 'token']) if (value[field] !== undefined) {
-      credential[field] = cleanText(value[field], 8192, 'credential_invalid');
-      if (/^[*＊•●]+$/.test(credential[field]) || field !== 'token' && /\s/.test(credential[field])) fail('credential_invalid');
-    }
-    if (!credential.login && !credential.sessionToken && !credential.refreshToken && !credential.token) fail('credential_invalid');
-    return credential;
-  }
-  function saveAccount(args) {
-    checkInput(args, ['account', 'credential'], ['account']);
-    checkInput(args.account, ['id', 'siteId', 'providerId', 'siteType', 'label'], ['siteId', 'label']);
-    const site = siteById(args.account.siteId), current = args.account.id === undefined ? null : accountById(args.account.id);
-    if (current && current.siteId !== site.siteId || args.account.siteType !== undefined && args.account.siteType !== site.siteType
-      || args.account.providerId !== undefined && args.account.providerId !== site.providerId) fail('account_invalid');
-    const id = current?.id || 'acct_preview' + (++siteSequence);
-    const previous = siteCredentials.get(id) || {};
-    const credential = args.credential === undefined ? previous : { ...previous, ...cleanCredential(site.siteType, args.credential) };
-    if (!current && !Object.keys(credential).length) fail('credential_invalid');
-    if (!current) {
-      siteAccounts.push({ id, siteId: site.siteId, providerId: site.providerId, siteType: site.siteType,
-        label: cleanText(args.account.label, 80, 'account_invalid'), state: 'not_checked', cache: null });
-    } else current.label = cleanText(args.account.label, 80, 'account_invalid');
-    siteCredentials.set(id, credential);
-    if (args.credential !== undefined) {
-      const account = accountById(id);
-      account.state = credential.sessionToken || credential.token ? account.state : 'not_checked';
-      account.cache = null;
-    }
-    return accountView(accountById(id));
-  }
-  function setAccountState(account, state, extra = {}) {
-    account.state = state;
-    account.cache = {
-      state, checkedAt: '2026-12-01T08:00:00.000Z', status: state === 'claimed' ? { can_checkin: false, claimed_today: true } : state === 'claimable' ? { can_checkin: true, claimed_today: false } : null,
-      dashboard: {}, errors: state === 'needs_login' ? { login: 'auth_required' } : state === 'query_failed' ? { status: 'network_error' } : {},
-      nextResetAt: null, resetBasis: 'unknown', source: 'api',
-    };
-    return { ...accountView(account), ...extra };
-  }
-  function loginSiteAccount(args) {
-    checkInput(args, ['accountId'], ['accountId']);
-    const account = accountById(args.accountId), site = siteById(account.siteId), credential = siteCredentials.get(account.id) || {};
-    if (!credential.login && !credential.sessionToken && !credential.token && !credential.refreshToken) return setAccountState(account, 'needs_login', { error: 'auth_required' });
-    if (!credential.sessionToken && !credential.token) siteCredentials.set(account.id, { ...credential, sessionToken: 'example-only-preview-session' });
-    if (site.siteType === 'agentrouter') return setAccountState(account, 'claimed', { result: 'signed' });
-    if (['needs_login', 'not_checked'].includes(account.state)) setAccountState(account, 'claimable');
-    return { state: 'logged_in' };
-  }
-  function refreshSiteAccount(args) {
-    checkInput(args, ['accountId'], ['accountId']);
-    return accountView(accountById(args.accountId));
-  }
-  function claimSiteAccount(args) {
-    checkInput(args, ['accountId'], ['accountId']);
-    const account = accountById(args.accountId), site = siteById(account.siteId);
-    if (site.siteType === 'agentrouter') return loginSiteAccount(args);
-    const credential = siteCredentials.get(account.id) || {};
-    if (!credential.login && !credential.sessionToken && !credential.token && !credential.refreshToken) return setAccountState(account, 'needs_login', { error: 'auth_required', result: 'unsupported' });
-    if (account.state === 'claimable') return setAccountState(account, 'claimed', { result: 'signed' });
-    if (account.state === 'claimed') return { ...accountView(account), result: 'already_claimed' };
-    return accountView(account);
-  }
-  function setSiteFixtures(fixtures = {}) {
-    checkInput(fixtures, ['sites', 'accounts', 'settings'], []);
-    if (fixtures.sites !== undefined && !Array.isArray(fixtures.sites) || fixtures.accounts !== undefined && !Array.isArray(fixtures.accounts)) fail('input_invalid');
-    if (fixtures.sites !== undefined) siteRecords = clone(fixtures.sites).map(site => {
-      const normalized = normalizeSite(site);
-      if (siteRecords.some(item => item.siteId === normalized.siteId) && normalized.siteId.startsWith('site_preview')) siteSequence--;
-      return normalized;
-    });
-    if (fixtures.accounts !== undefined) {
-      siteCredentials.clear();
-      siteAccounts = clone(fixtures.accounts).map(account => {
-        checkInput(account, ['id', 'accountId', 'siteId', 'providerId', 'siteType', 'label', 'state', 'cache', 'credential'], ['siteId', 'label']);
-        const id = account.id || account.accountId, site = siteById(account.siteId);
-        if (typeof id !== 'string' || !ACCOUNT_ID.test(id) || account.state !== undefined && !SITE_STATES.includes(account.state)) fail('input_invalid');
-        if (account.credential !== undefined) siteCredentials.set(id, cleanCredential(site.siteType, account.credential));
-        return { id, siteId: site.siteId, providerId: site.providerId, siteType: site.siteType, label: cleanText(account.label, 80), state: account.state || 'not_checked', cache: clone(account.cache || null) };
-      });
-    }
-    if (fixtures.settings !== undefined) {
-      checkInput(fixtures.settings, ['enabled', 'mode', 'time', 'lastAttemptDate'], ['enabled', 'mode', 'time']);
-      if (typeof fixtures.settings.enabled !== 'boolean' || !['daily', 'time'].includes(fixtures.settings.mode) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(fixtures.settings.time) || fixtures.settings.lastAttemptDate !== undefined && (typeof fixtures.settings.lastAttemptDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fixtures.settings.lastAttemptDate))) fail('input_invalid');
-      siteSettings = clone(fixtures.settings);
-    }
-    return { sites: siteRecords.map(siteView), accounts: siteAccounts.map(accountView), settings: clone(siteSettings) };
   }
   function telemetrySample(days) {
     const dayMs = 24 * 60 * 60 * 1000;
@@ -571,6 +340,12 @@ function installPreview(providerApi, createPlan) {
       const result = publish();
       return { ok: true, running, port: result.port, localBaseUrl: result.localBaseUrl, message: running ? '反代已启动' : '反代已停止' };
     }
+    if (handler === 'ui.overlay.setAlways') {
+      if (typeof args.enabled !== 'boolean') throw Error('悬浮窗显示设置无效');
+      overlayVisibility = args.enabled ? 'always' : 'foreground';
+      publish();
+      return { ok: true, overlayAlways: args.enabled };
+    }
     if (handler === 'ui.overlay.toggle') {
       overlayOpen = !overlayOpen;
       publish();
@@ -610,42 +385,6 @@ function installPreview(providerApi, createPlan) {
       run.cancel();
       return { cancelled: true };
     }
-    if (handler === 'ui.site.sites') {
-      checkInput(args, ['providerId'], []);
-      if (args.providerId !== undefined && (typeof args.providerId !== 'string' || !PROVIDER_ID.test(args.providerId))) fail('input_invalid');
-      return { sites: siteRecords.filter(site => !args.providerId || site.providerId === args.providerId).map(siteView) };
-    }
-    if (handler === 'ui.site.accounts') {
-      checkInput(args, ['providerId', 'siteId'], []);
-      if (args.providerId !== undefined && (typeof args.providerId !== 'string' || !PROVIDER_ID.test(args.providerId))) fail('input_invalid');
-      if (args.siteId !== undefined) siteById(args.siteId);
-      return { accounts: siteAccounts.filter(account => (!args.providerId || account.providerId === args.providerId) && (!args.siteId || account.siteId === args.siteId)).map(accountView) };
-    }
-    if (handler === 'ui.site.settings') { checkInput(args, [], []); return { settings: clone(siteSettings) }; }
-    if (handler === 'ui.site.settingsSave') {
-      checkInput(args, ['settings'], ['settings']);
-      setSiteFixtures({ settings: args.settings });
-      return { settings: clone(siteSettings) };
-    }
-    if (handler === 'ui.site.siteSave') return saveSite(args);
-    if (handler === 'ui.site.siteDelete') {
-      checkInput(args, ['siteId'], ['siteId']);
-      const site = siteById(args.siteId);
-      if (siteAccounts.some(account => account.siteId === site.siteId)) fail('site_has_accounts');
-      siteRecords = siteRecords.filter(item => item.siteId !== site.siteId);
-      return { removed: true };
-    }
-    if (handler === 'ui.site.accountSave') return saveAccount(args);
-    if (handler === 'ui.site.accountDelete') {
-      checkInput(args, ['accountId'], ['accountId']);
-      const account = accountById(args.accountId);
-      siteAccounts = siteAccounts.filter(item => item.id !== account.id);
-      siteCredentials.delete(account.id);
-      return { removed: true };
-    }
-    if (handler === 'ui.site.login') return loginSiteAccount(args);
-    if (handler === 'ui.site.refresh') return refreshSiteAccount(args);
-    if (handler === 'ui.site.claim') return claimSiteAccount(args);
     throw Error('预览未实现 handler：' + handler);
   }
   const subscribe = (set, callback) => { set.add(callback); return () => set.delete(callback); };
@@ -665,15 +404,6 @@ function installPreview(providerApi, createPlan) {
     },
     getState: () => state(),
     emitOverlay: message => { for (const callback of overlayEvents) callback(clone(message)); },
-    site: {
-      setFixtures: setSiteFixtures,
-      getFixtures: () => ({ sites: siteRecords.map(siteView), accounts: siteAccounts.map(accountView), settings: clone(siteSettings) }),
-      setState(accountId, state) {
-        if (!SITE_STATES.includes(state)) fail('input_invalid');
-        return setAccountState(accountById(accountId), state);
-      },
-      reset: siteDefaults,
-    },
     get calls() { return window.calls; },
     get copied() { return window.copied; },
   };
@@ -681,6 +411,7 @@ function installPreview(providerApi, createPlan) {
   window.emitOverlay = window.previewControls.emitOverlay;
   window.aicode = {
     invoke, context: async () => ({ sessionId: 'preview-example-session' }),
+    chat: { getSession: async id => ({ id, title: demoSessions.find(s=>s.sessionId===id)?.title || '' }) },
     events: { on: callback => subscribe(events, callback) },
     clipboard: { async write(text) { window.copied = String(text); } },
     async call(method, args) {
@@ -695,6 +426,14 @@ function installPreview(providerApi, createPlan) {
       async setDragRegion(rect) { window.dragRegions.push(clone(rect)); return { ok: true }; },
       async self() { return { overlayId: 'preview-overlay', ...overlaySize, visibilityPolicy: overlayVisibility }; },
       async postMessage(message) {
+        const {type,requestId,sessionId}=message;
+        if(type==='sessionList')window.emitOverlay({type,requestId,ok:true,threshold:config.nativeCompactInterval,sessions:demoSessions});
+        if(type==='sessionSelect'){
+          const ok=demoSessions.some(s=>s.sessionId===sessionId);
+          if(ok)selectedSession=sessionId;
+          window.emitOverlay({type,requestId,ok,sessionId,compaction:ok?state().compaction:null});
+          if(ok)publish();
+        }
         if (message.type === 'ready' || message.type === 'closed') { overlayOpen = message.type === 'ready'; publish(); }
         return { ok: true };
       },

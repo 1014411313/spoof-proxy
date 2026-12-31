@@ -78,12 +78,12 @@ function startRuntime(dataDir) {
   });
   return {
     child,
-    call(handler, args = {}) {
+    call(handler, args = {}, method = 'ui.invoke') {
       return new Promise((resolve, reject) => {
         const id = ++seq;
         const timer = setTimeout(() => { pending.delete(id); reject(new Error('RPC timeout: ' + handler)); }, 15000);
         pending.set(id, { resolve, reject, timer });
-        send({ jsonrpc: '2.0', id, method: 'ui.invoke', params: { handler, args } });
+        send({ jsonrpc: '2.0', id, method, params: { handler, args } });
       });
     },
     close() {
@@ -206,28 +206,49 @@ test('客户端在上游响应头到达前断开时取消上游请求', { timeou
   assert.equal(state.stats.lastError, null, '客户端断开不应记为上游错误');
 });
 
-test('删除被站点或账号引用的供应商时通过稳定错误码拒绝且保留配置', { timeout: 30000 }, async (t) => {
+test('旧签到接口在页面、工具和钩子调用中均为未注册处理器', { timeout: 30000 }, async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spoof-audit-removed-routes-'));
+  const config = configFor(await freePort(), 'http://127.0.0.1:1', { autoStart: false });
+  fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(config));
+  const rt = startRuntime(dataDir);
+  t.after(() => rt.close());
+  const actions = [
+    'settings', 'settingsSave', 'sites', 'siteSave', 'siteDelete', 'accounts', 'accountSave',
+    'accountDelete', 'login', 'refresh', 'claim', 'browserStatus', 'browserIdentity', 'browserCredential',
+  ];
+  for (const action of actions) {
+    const handler = `ui.site.${action}`;
+    for (const method of ['ui.invoke', 'tool.invoke', 'hook.invoke']) {
+      await assert.rejects(rt.call(handler, {}, method), { code: 'HANDLER_NOT_FOUND' }, `${method} ${handler}`);
+    }
+  }
+  assert.equal((await rt.call('ui.getState')).config.defaultProviderId, 'a');
+  assert.equal(fs.existsSync(path.join(dataDir, 'site-accounts.json')), false);
+});
+
+test('删除供应商不受旧数据引用阻塞，且不改写历史文件', { timeout: 30000 }, async (t) => {
   for (const referencedBy of ['account', 'site']) await t.test(referencedBy, async (t) => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spoof-audit-provider-guard-'));
     const port = await freePort();
     const config = configFor(port, 'http://127.0.0.1:1', { autoStart: false });
     fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(config));
-    fs.writeFileSync(path.join(dataDir, 'site-accounts.json'), JSON.stringify({
+    const legacyPath = path.join(dataDir, 'site-accounts.json');
+    const legacy = JSON.stringify({
       schemaVersion: 2,
       sites: [{ siteId: 'site_12345678', providerId: 'a', siteType: 'openminds', label: 'Fixture', origin: 'https://openminds.one', manualPath: '/' }],
       accounts: referencedBy === 'account' ? [{ id: 'account_123456', siteId: 'site_12345678', providerId: 'a', siteType: 'openminds', label: 'Fixture account', enabled: true }] : [],
       states: {},
-    }));
+    });
+    fs.writeFileSync(legacyPath, legacy);
     const rt = startRuntime(dataDir);
     t.after(() => rt.close());
-    await assert.rejects(rt.call('ui.saveConfig', { ...config, providers: [], defaultProviderId: '' }), (error) => {
-      assert.equal(error.code, referencedBy === 'account' ? 'PROVIDER_HAS_ACCOUNTS' : 'PROVIDER_HAS_SITES');
-      assert.match(error.message, /供应商仍被/);
-      return true;
-    });
+    assert.equal((await rt.call('ui.getState')).config.defaultProviderId, 'a');
+    await rt.call('ui.saveConfig', { ...config, providers: [], defaultProviderId: '' });
     const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
-    assert.equal(saved.providers.length, 1);
-    assert.equal(saved.providers[0].id, 'a');
+    assert.deepEqual(saved.providers, []);
+    assert.equal(saved.defaultProviderId, '');
+    assert.deepEqual((await rt.call('ui.getState')).config.providers, []);
+    assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacy);
   });
 });
 
@@ -331,6 +352,8 @@ test('统计明确区分所有入口请求与上游结果，预检/健康/客户
   assert.equal(stats.clientErrors, 1);
   assert.deepEqual(stats.forwarding, { attempts: 1, outcomes: 1, succeeded: 1, failed: 0, aborted: 0, incomplete: 0, successRate: 1 });
   assert.equal(stats.forwardingSuccessRate, 1);
+  assert.deepEqual(stats.incompleteReasons, {});
+  assert.equal(stats.lastIncomplete, null);
   await rt.call('ui.clearStats');
   const cleared = (await rt.call('ui.getState')).stats;
   assert.equal(cleared.forwarding.outcomes, 0);

@@ -8,6 +8,19 @@ const html = fs.readFileSync(path.join(root, 'pages/config.html'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'pages/assets/ui.css'), 'utf8');
 const overlay = fs.readFileSync(path.join(root, 'pages/overlay.html'), 'utf8');
 
+test('WebView 顶底安全区同色铺底，并统一清除触摸高亮、保留键盘焦点', () => {
+  assert.match(html,/viewport-fit=cover/);
+  assert.match(html,/name="theme-color" content="#ffffff"/);
+  assert.match(css,/--edge:#fff;--safe-top:env\(safe-area-inset-top/);
+  assert.match(css,/\.app-shell::before\{[^}]*position:fixed[^}]*linear-gradient\(var\(--edge\)[^}]*#f4f6f2[^}]*var\(--edge\)/);
+  assert.match(css,/body::before\{top:0;height:calc\(var\(--safe-top\) \+ [1-9]\d*px\)/);
+  assert.match(css,/body::after\{bottom:0;height:calc\(var\(--safe-bottom\)/);
+  for (const source of [css,overlay]) {
+    assert.match(source,/\*\{[^}]*-webkit-tap-highlight-color:transparent/);
+    assert.match(source,/:focus-visible[^{}]*\{[^}]*outline:2px solid/);
+  }
+});
+
 test('Android 模型目录只内部横滑且供应商名称始终单行横排', () => {
   assert.match(html, /class="segmented model-provider-rail" id="modelProviderRail"/);
   assert.match(css, /\.model-provider-rail\{[^}]*overflow-x:auto[^}]*overflow-y:hidden/);
@@ -53,21 +66,14 @@ test('实时速率连接说明保持单行短文案，完整口径保留在 titl
   assert.match(html, /telemetryConnectCoverage'\)\.title='TCP\/TLS 握手 · 仅新建连接采样'/);
 });
 
-test('签到与设置的自动签到模式均使用页面内选择面板', () => {
-  for (const id of ['siteAutoMode', 'settingsSiteAutoMode']) {
-    assert.match(html, new RegExp('<select id="' + id + '" data-action-sheet hidden'));
-    assert.match(html, new RegExp('data-action-trigger="' + id + '"'));
-    assert.match(html, new RegExp('data-action-sheet="' + id + '" role="listbox"'));
-  }
-  assert.match(html, /if\(typeof syncActionSheet==='function'\)syncActionSheet\(\$\(prefix\+'Mode'\)\)/);
-});
-
-test('浏览器登录使用保存账密自动尝试，不再要求手动登录或等待 180 秒', () => {
-  assert.doesNotMatch(html, /请填写账号密码手动登录|等待手动登录完成|最长 180 秒/);
-  assert.match(html, /ui\.site\.browserCredential/);
-  assert.match(html, /function siteBrowserPasswordLogin\(login,password\)/);
-  assert.match(html, /attempt<=12/);
-  assert.match(html, /failed&&!fromBatch&&site\.siteType!==\'custom\'/);
+test('Android 底栏四个导航按钮与四列布局一一对应，统计不占独立导航位', () => {
+  const nav = html.match(/<nav\b[^>]*\bbottom-nav\b[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+  assert.ok(nav, '缺少底部导航');
+  assert.equal([...nav.matchAll(/<button\b/g)].length, 4);
+  assert.deepEqual([...nav.matchAll(/<button\b[^>]*\bdata-page="([^"]+)"/g)].map(match => match[1]),
+    ['overview', 'providers', 'diagnostics', 'settings']);
+  assert.match(css, /\.nav\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*(?:minmax\(0,\s*1fr\)|1fr)\)/);
+  assert.doesNotMatch(css, /\.nav\s*\{[^}]*grid-template-columns:\s*repeat\(5,/);
 });
 
 test('仅收起圆球恢复 1.2.61，展开面板保持不变且切换不播放位移动画', () => {

@@ -158,6 +158,8 @@ function makeHarness() {
     if (selector === 'input[data-id]') return element.tagName === 'INPUT' && !!element.dataset.id;
     if (selector === '[data-probe-item]:checked') return !!element.dataset.probeItem && element.checked;
     if (selector === '[data-probe-item]') return !!element.dataset.probeItem;
+    if (selector === 'b') return element.tagName === 'B';
+    if (selector === '.request-meta') return element.classList.contains('request-meta');
     if (selector === '.request-detail') return element.classList.contains('request-detail');
     if (selector === 'button:not(:disabled)') return element.tagName === 'BUTTON' && !element.disabled;
     return false;
@@ -252,11 +254,11 @@ function accessibleText(element) {
 test('手机工作台导航页可达、主面板按所选页隐藏且 DOM id 唯一', () => {
   const ids = [...markup.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
   assert.equal(new Set(ids).size, ids.length, '页面 DOM id 必须唯一');
-  const pages = ['overview', 'providers', 'diagnostics', 'checkin', 'settings'];
-  assert.deepEqual([...new Set(pageNamesFromNav())], pages);
+  const pages = ['overview', 'providers', 'diagnostics', 'settings'];
+  assert.deepEqual(pageNamesFromNav(), pages);
   for (const page of pages) {
     assert.match(markup, new RegExp(`\\bdata-page-panel="${page}"`), `${page} 应有面板入口`);
-    const panelId = { overview: 'overviewPage', providers: 'providersPage', diagnostics: 'screen-models', checkin: 'sitePage', settings: 'settingsPage' }[page];
+    const panelId = { overview: 'overviewPage', providers: 'providersPage', diagnostics: 'screen-models', settings: 'settingsPage' }[page];
     assert.ok(ids.includes(panelId), `${page} 面板应保留附件对应的 DOM id`);
   }
 
@@ -266,13 +268,12 @@ test('手机工作台导航页可达、主面板按所选页隐藏且 DOM id 唯
   const { context, document, navButtons, pagePanels } = makeHarness();
   context.renderSaveBar = () => {};
   context.measureBottomBar = () => {};
-  context.loadSiteAccounts = () => {};
-  context.loadSiteSettings = () => {};
   context.syncNavIndicator = () => {};
   context.motionRestartClass = () => {};
-  vm.runInContext("let activePage='overview',providerDetailOpen=false,selected='',dirty=false,saving=false,probeRunning=false,siteBrowser=null,siteBrowserApproval=null,siteBatch=null,siteCountdownTimer=null,workspaceSheetKind='',siteAutoLoaded=true; const viewLabels={overview:['运行',''],providers:['供应商',''],diagnostics:['模型',''],checkin:['签到',''],settings:['设置','']};", context);
+  vm.runInContext("let activePage='overview',providerDetailOpen=false,selected='',dirty=false,saving=false,probeRunning=false,workspaceSheetKind=''; const viewLabels={overview:['运行',''],providers:['供应商',''],diagnostics:['模型',''],settings:['设置','']};", context);
   addFunction(context, 'renderPage');
   addFunction(context, 'openPage');
+  context.renderPage();
   vm.runInContext(extractStatement("for(const button of document.querySelectorAll('[data-page]'))"), context);
 
   for (const button of navButtons) {
@@ -285,57 +286,186 @@ test('手机工作台导航页可达、主面板按所选页隐藏且 DOM id 唯
   assert.equal(document.getElementById('viewTitle').textContent, '设置');
 });
 
+async function mountedConfig(hostContext={},bindFails=false){
+  const {document,context:base,navButtons,Element}=makeHarness();
+  const calls=[],backs=[],pagehide=[],pickers=['profile','tokenMode','codexVersion'].map(providerPicker=>({dataset:{providerPicker}}));
+  const $=id=>document.getElementById(id),queryAll=document.querySelectorAll;
+  for(const id of ['apiType','profile','tokenMode','codexVersion'])$(id+'Menu').hidden=true;
+  document.querySelectorAll=selector=>selector==='[data-provider-picker]'?pickers:queryAll(selector);
+  document.querySelector=selector=>{
+    if(selector==='.probe-dialog'||selector==='#overviewPage .runtime-panel')return new Element();
+    if(selector==='.api-type-menu:not([hidden])')return pickers.find(item=>!$(item.dataset.providerPicker+'Menu').hidden);
+    return null;
+  };
+  Object.assign($('exitConfirm'),{showModal(){this.open=true;},close(){this.open=false;}});
+  base.window.addEventListener=(name,fn)=>{if(name==='pagehide')pagehide.push(fn);};
+  const noop=()=>{};
+  const context=vm.createContext({document,window:base.window,URL,Event:base.Event,setTimeout:noop,clearTimeout:noop,setInterval:noop,clearInterval:noop,
+    matchMedia:()=>({matches:true}),requestAnimationFrame:fn=>fn(),
+    aicode:{
+      ui:{async onBack(fn){backs.push(fn);return ()=>calls.push(['off']);},async close(){calls.push(['close']);}},
+      async context(){return hostContext;},
+      async invoke(name,args){
+        calls.push([name,{...args}]);
+        if(name==='ui.overlay.bindSession'&&bindFails)throw Error('绑定失败');
+        if(name==='ui.getState')return {config:{providers:[{id:'one',name:'测试连接',apiKeys:[]}],defaultProviderId:'one'}};
+        if(name==='ui.telemetry.query')return {days:7,daily:[],recent:[],byProvider:[],byModel:[]};
+        if(name==='ui.probePlan')return {planId:'local-test'};
+        return {};
+      }
+    }
+  });
+  const run=script=>vm.runInContext(script,context);
+  run(source);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(run('loadFailed'),false);
+  assert.equal(backs.length,1);
+  return {$,run,document,calls,back:backs[0],go:name=>navButtons.find(button=>button.dataset.page===name).onclick(),hide:()=>pagehide.forEach(fn=>fn())};
+}
+
+test('仅聊天顶部菜单传入非空会话时绑定一次，失败不影响配置页和返回键', async()=>{
+  for(const [context,expected,fail] of [
+    [{},false], [{slot:'settings',sessionId:'test'},false], [{slot:'chat.header.menu',sessionId:' '},false],
+    [{slot:'chat.header.menu',sessionId:'test'},true], [{slot:'chat.header.menu',sessionId:'test'},true,true]
+  ]){
+    const {calls,go,back}=await mountedConfig(context,fail);
+    go('settings');assert.equal(back(),true);
+    assert.deepEqual(calls.filter(([name])=>name==='ui.overlay.bindSession'),expected?[['ui.overlay.bindSession',{sessionId:'test'}]]:[]);
+  }
+});
+
+test('宿主 onBack 同步逐页回退，重复点同页不入栈，首页才交还宿主',async()=>{
+  const {run,back,go,calls,hide}=await mountedConfig();
+  assert.equal(back(),false);
+  go('settings');go('providers');go('providers');go('diagnostics');
+  for(const page of ['providers','settings','overview']){
+    assert.equal(back(),true);
+    assert.equal(run('activePage'),page);
+  }
+  run("openPage('telemetry')");assert.equal(back(),true);assert.equal(run('activePage'),'overview');
+  go('providers');go('settings');go('overview');assert.equal(back(),false);
+  hide();assert.equal(calls.filter(([name])=>name==='off').length,1);
+});
+
+test('宿主返回与 Escape 一次只关一层，连接无效保留输入，有效保存草稿，退出前可取消',async()=>{
+  const {$,go,run,back,document,calls}=await mountedConfig();
+  go('providers');run('showProviderDetail(true)');
+  $('apiTypePicker').onclick();assert.equal(back(),true);assert.equal($('apiTypeMenu').hidden,true);
+  assert.equal(document.activeElement,$('apiTypePicker'));
+  $('profilePicker').onclick();
+  const escape={type:'keydown',key:'Escape',target:$('profilePicker'),preventDefault(){this.defaultPrevented=true;}};
+  document.dispatchEvent(escape);
+  assert.equal(escape.defaultPrevented,true);assert.equal($('profileMenu').hidden,true);assert.equal(run('workspaceSheetKind'),'provider');
+  $('tokenModePicker').onclick();assert.equal(back(),true);assert.equal($('tokenModeMenu').hidden,true);
+  run('deleteArmed=true');assert.equal(back(),true);assert.equal(run('deleteArmed'),false);assert.equal(run('workspaceSheetKind'),'provider');
+  $('extraHeaders').value='{invalid';run('markDirty()');assert.equal(back(),true);
+  assert.equal(run('workspaceSheetKind'),'provider');assert.equal($('extraHeaders').value,'{invalid');
+  $('extraHeaders').value='{}';$('name').value='保留草稿';assert.equal(back(),true);
+  assert.equal(run('workspaceSheetKind'),'');assert.equal(run('current().name'),'保留草稿');
+  assert.equal(back(),true);assert.equal(run('activePage'),'overview');
+  assert.equal(back(),true);assert.equal($('exitConfirm').open,true);
+  assert.equal(back(),true);assert.equal($('exitConfirm').open,false);assert.equal(run('dirty'),true);
+  assert.equal(calls.some(([name])=>name==='close'||name==='ui.saveConfig'),false);
+  assert.equal(back(),true);await $('discardAndExit').onclick();assert.equal(calls.at(-1)[0],'close');
+});
+
+test('检测确认先撤销再退回列表，检测、保存和服务切换期间不会误退出',async()=>{
+  const {$,go,run,back,calls}=await mountedConfig();
+  go('diagnostics');$('testModel').value='model';$('modelOpenProbe').onclick();await $('test').onclick();
+  assert.equal(run('planId'),'local-test');$('probeConfirm').checked=true;
+  run('probeRunning=true');assert.equal(back(),true);assert.equal(run('planId'),'local-test');
+  run('probeRunning=false');assert.equal(back(),true);assert.equal(run('planId'),'');assert.equal($('probeConfirm').checked,false);
+  assert.equal($('probeOverlay').classList.contains('open'),true);
+  assert.equal(back(),true);assert.equal($('probeOverlay').classList.contains('open'),false);
+  assert.equal(back(),true);assert.equal(run('activePage'),'overview');
+  for(const flag of ['saving','serviceBusy','probeRunning']){run(flag+'=true');assert.equal(back(),true);run(flag+'=false');}
+  assert.equal(back(),false);assert.equal(calls.some(([name])=>name==='ui.probeRun'||name==='ui.probeCancel'||name==='close'),false);
+});
+
+test('自动压缩共享触发值按助手消息显示、保存并保留旧配置', () => {
+  const advanced = markup.match(/<section id="settings-advanced"[\s\S]*?<\/section>/)[0];
+  assert.match(advanced, /id="nativeCompactInterval" min="1" max="1000" value="90"/);
+  assert.match(advanced, /aria-describedby="compactIntervalHint"/);
+  assert.match(advanced, /85 条时提醒.*90 条.*等工具完成后请助手交接进度并暂停.*95 条.*确认安全后才尝试停止任务/);
+  assert.match(advanced, /确认压缩成功后.*只续接未完成的任务.*正常结束不补发「继续」.*超限时仍会尝试恢复/);
+  assert.match(advanced, /data-go="providers"/);
+  assert.match(advanced, /关闭自动压缩后.*手动压缩/);
+  const {context} = makeHarness();
+  context.draft = {providers:[{id:'a',assistantTurnGuard:true},{id:'b',autoCompact:true}],nativeCompactBackground:false,assistantTurnLimit:94,assistantKeepTail:28};
+  context.collectProvider = () => null;
+  for (const name of ['fillService','refreshAuthRows','renderHostStatus','syncSettingsControls','validateConfigFields','defaultProvider','autoCompactEnabled','collect']) addFunction(context, name);
+  const slider = context.$('nativeCompactInterval');
+  context.fillService();
+  assert.equal(Number(slider.value),90);
+  assert.ok(advanced.includes(context.$('compactIntervalHint').textContent));
+  for (const [value,warn,protect] of [[1,1,6],[5,1,10],[7,2,12],[90,85,95],[100,95,105],[1000,995,1005]]) {
+    slider.value = String(value);
+    context.syncSettingsControls();
+    const hint=context.$('compactIntervalHint').textContent;
+    assert.deepEqual(hint.match(/\d+/g).map(Number),[warn,value,protect]);
+    assert.ok(context.$('providerCompactHint').textContent.startsWith(hint));
+    assert.equal(context.$('nativeCompactIntervalValue').textContent,`${value} 条助手消息`);
+    assert.equal(slider.getAttribute('aria-valuetext'),`${value} 条助手消息`);
+    const saved = context.collect();
+    assert.equal(saved.nativeCompactInterval,value);
+    assert.deepEqual(saved.providers.map(p => p.autoCompact),[false,true]);
+    assert.deepEqual([saved.nativeCompactBackground,saved.assistantTurnLimit,saved.assistantKeepTail],[false,94,28]);
+    slider.value='50';context.syncSettingsControls();
+    context.fillService();
+    assert.equal(Number(slider.value),value);
+    assert.equal(context.$('compactIntervalHint').textContent,hint);
+  }
+});
+
+test('新建连接的自动压缩默认关闭', () => {
+  const {context} = makeHarness();
+  const noop = () => {};
+  Object.assign(context,{draft:{providers:[]},selected:'',dirty:false,generation:0,newId:()=>'new',collectProvider:noop,resetDeleteArm:noop,fillProvider:noop,renderModels:noop,markDirty:noop,showProviderDetail:noop,toast:message=>assert.fail(message)});
+  vm.runInContext(extractStatement("$('addProviderBtn').onclick="),context);
+  context.$('addProviderBtn').onclick();
+  assert.equal(context.draft.providers[0].autoCompact,false);
+});
+
+test('取消添加或修改只撤销本次连接编辑，保留原有草稿和默认连接', () => {
+  const {context} = makeHarness();
+  const noop = () => {};
+  Object.assign(context,{draft:{providers:[{id:'a',name:'原名'}],defaultProviderId:'a'},selected:'a',dirty:true,saving:false,providerHeaderDrafts:new Map(),providerDetailOpener:null,fillProvider:noop,renderModels:noop,renderSaveBar:noop,closeWorkspaceSheet:noop,openWorkspaceSheet:noop,toast:noop});
+  for (const name of ['current','providerRefGuard','showProviderDetail','cancelProviderEdit']) addFunction(context,name);
+  context.providerHeaderDrafts.set('a','{}');
+  context.showProviderDetail(true);
+  context.current().name = '临时名称';
+  context.providerHeaderDrafts.set('a','{invalid');
+  context.cancelProviderEdit();
+  assert.equal(context.current().name,'原名');
+  assert.equal(context.providerHeaderDrafts.get('a'),'{}');
+  context.draft.providers.push({id:'b',name:'新建'});
+  context.selected='b';context.draft.defaultProviderId='b';
+  context.showProviderDetail(true,{selected:'a',dirty:true,defaultProviderId:'a'});
+  context.cancelProviderEdit();
+  assert.equal(context.current().id,'a');
+  assert.equal(context.draft.providers.length,1);
+  assert.equal(context.draft.defaultProviderId,'a');
+  assert.equal(context.dirty,true);
+});
+
+test('删除保存失败仍保留原连接和表单输入，可在抽屉内继续编辑', async () => {
+  const {context} = makeHarness(), noop=()=>{};
+  const providers=[{id:'a'},{id:'b'}];
+  let sent;
+  Object.assign(context,{saving:false,probeRunning:false,serviceBusy:false,loadFailed:false,state:{},draft:{providers},collect:()=>({providers}),renderSaveBar:noop,setSavingLocked:noop,renderStatus:noop,renderProbeModelPicker:noop,toast:noop,aicode:{async invoke(method,data){sent=data;throw Error('模拟保存失败');}}});
+  context.$('name').value='保留输入';
+  addFunction(context,'save');
+  assert.equal(await context.save({removeProvider:'b'}),false);
+  assert.deepEqual(sent.providers.map(p=>p.id),['a']);
+  assert.equal(context.draft.providers.length,2);
+  assert.equal(context.$('name').value,'保留输入');
+  assert.equal(context.saving,false);
+});
+
 test('首页不包含附件外首次大卡片，真实运行状态使用独立文本节点', () => {
   assert.doesNotMatch(markup,/id="firstUseGuide"/);
   assert.match(markup,/id="liveStatus"[^>]*>[\s\S]*?id="liveStatusText"/);
   assert.match(markup,/id="homeRpm"[\s\S]*?id="homeRpmValue"[\s\S]*?class="unit"/);
-});
-
-test('签到账号草稿以 accountId 隔离，A 的秘密不进入 B 表单', () => {
-  const { context, document } = makeHarness();
-  vm.runInContext("let siteInlineAccount='account-a',siteInlineAdd=false,selectedSiteId='site-1',siteRowDraft={},siteRowDomOwner='account-a';const siteRowDrafts=new Map();", context);
-  addFunction(context, 'siteRowDraftOwner');
-  addFunction(context, 'captureSiteRowDraft');
-  addFunction(context, 'restoreSiteRowDraft');
-  const set = (id, value) => { document.getElementById(id).value = value; };
-  set('siteRowLogin', 'a@example.test');
-  set('siteRowPassword', 'secret-a');
-  set('siteRowSessionToken', 'session-a');
-  context.captureSiteRowDraft();
-  assert.equal(context.siteRowDraftOwner(), 'account-a');
-
-  vm.runInContext("siteInlineAccount='account-b';siteRowDomOwner='account-b'", context);
-  context.restoreSiteRowDraft(context.siteRowDraftOwner());
-  assert.equal(vm.runInContext("siteRowDraft.login||''", context), '', 'B 打开时不读取 A 草稿');
-  assert.equal(vm.runInContext("siteRowDraft.password||''", context), '');
-  set('siteRowLogin', 'b@example.test');
-  set('siteRowPassword', 'secret-b');
-  context.captureSiteRowDraft();
-  assert.equal(context.siteRowDraftOwner(), 'account-b');
-
-  vm.runInContext("siteInlineAccount='account-a';siteRowDomOwner='account-a'", context);
-  context.restoreSiteRowDraft(context.siteRowDraftOwner());
-  assert.equal(vm.runInContext('siteRowDraft.login', context), 'a@example.test');
-  assert.equal(vm.runInContext('siteRowDraft.password', context), 'secret-a');
-  assert.equal(vm.runInContext('siteRowDraft.session', context), 'session-a');
-  assert.equal(vm.runInContext("siteRowDrafts.get('account-b').password", context), 'secret-b');
-});
-
-test('compact 保留条数上限随触发阈值联动', () => {
-  const { context, document } = makeHarness();
-  context.syncStepper = () => {};
-  addFunction(context, 'syncCompactConstraint');
-  const trigger = document.getElementById('compactMaxTurns'), keep = document.getElementById('compactKeepTail');
-  trigger.value = '11'; keep.value = '70';
-  context.syncCompactConstraint();
-  assert.equal(keep.max, '10');
-  assert.equal(keep.getAttribute('aria-invalid'), 'true');
-  assert.match(keep.customValidity, /小于触发条数/);
-  trigger.value = '20'; keep.value = '19';
-  context.syncCompactConstraint();
-  assert.equal(keep.max, '19');
-  assert.equal(keep.getAttribute('aria-invalid'), 'false');
-  assert.equal(keep.customValidity, '');
 });
 
 test('telemetry定时器随运行态停止/启动/停止正确恢复和清理', () => {
@@ -378,7 +508,7 @@ test('telemetry定时器随运行态停止/启动/停止正确恢复和清理', 
 
 test('运行成功率与错误指标只使用实际转发统计字段', () => {
   const { context, document } = makeHarness();
-  vm.runInContext("let state={running:true,loading:false,config:{host:'127.0.0.1',port:8788,defaultProviderId:'p',providers:[{id:'p',name:'示例',upstream:'https://gw.example/v1',apiKeys:[{id:'k'}]}]},stats:{requests:100,forwardingAttempts:50,forwardingOutcomes:40,forwardingSuccessRate:.75,clientErrors:3,upstreamErrors:2,trimmed:1}},draft={},selected='p',saving=false,probeRunning=false,serviceBusy=false,loadFailed=false,dirty=false;", context);
+  vm.runInContext("let state={running:true,loading:false,config:{host:'127.0.0.1',port:8788,defaultProviderId:'p',providers:[{id:'p',name:'示例',upstream:'https://gw.example/v1',apiKeys:[{id:'k'}]}]},stats:{requests:100,forwardingAttempts:50,forwardingOutcomes:40,forwardingSuccessRate:.75,clientErrors:3,upstreamErrors:2,inFlight:4,trimmed:1}},draft={},selected='p',saving=false,probeRunning=false,serviceBusy=false,loadFailed=false,dirty=false;", context);
   context.renderProtectionSummary = () => {};
   context.motionCount = (element,target,format,fallback) => { element.textContent=target===null?fallback:format(target); };
   context.telemetryCount = String;
@@ -392,6 +522,7 @@ test('运行成功率与错误指标只使用实际转发统计字段', () => {
   addFunction(context, 'renderStatus');
   context.renderStatus();
   assert.equal(document.getElementById('requests').textContent, '100', '入口总请求独立显示');
+  assert.equal(document.getElementById('inFlight').textContent, '4');
   assert.equal(document.getElementById('forwardingAttempts').textContent, '50');
   assert.equal(document.getElementById('forwardingOutcomes').textContent, '40');
   assert.equal(document.getElementById('runtimeSuccessRate').textContent, '75%');
@@ -429,7 +560,7 @@ test('48小时图使用hourly真实桶，缺失小时留白且当前小时不混
   context.telemetryMakeNode = (tag, className, text) => { const node = document.createElement(tag); node.className = className || ''; if (text !== undefined) node.textContent = text; return node; };
   context.telemetrySetText = (id, value) => { document.getElementById(id).textContent = value; };
   addFunction(context, 'telemetryTableCell');
-  addFunction(context, 'telemetryDrawSeriesChart');
+  addFunction(context, 'telemetryDrawHourly');
   addFunction(context, 'telemetryRenderHourlyWindow');
   addFunction(context, 'telemetryRenderHourly');
   context.telemetryRenderHourly();
@@ -437,7 +568,8 @@ test('48小时图使用hourly真实桶，缺失小时留白且当前小时不混
   const tableRows = document.getElementById('telemetryHourlyRows').children;
   assert.equal(tableRows.length, 48, '48 个完整小时必须全部保留在可访问表格中');
   assert.equal(tableRows.filter(row => row.textContent.includes('未观测')).length, 46);
-  assert.equal(chart.children.filter(node => node.tagName === 'CIRCLE').length, 2, '两个孤立观测小时应绘为真实孤点');
+  const marks=chart.children.filter(node=>node.getAttribute('data-total')!==null);
+  assert.deepEqual(marks.map(node=>[node.tagName,node.getAttribute('data-epoch'),node.getAttribute('data-total')]),[['RECT','99','5'],['CIRCLE','53','3']], '两个孤立观测小时只绘制一个真实柱和一个对比孤点');
   assert.equal(chart.children.filter(node => node.tagName === 'PATH').length, 0, '缺失小时必须断线，不得连接成零值曲线');
   assert.match(chart.getAttribute('aria-label'), /部分未观测或覆盖不完整/);
   assert.match(chart.getAttribute('aria-label'), /空白不按零计/);
@@ -445,8 +577,55 @@ test('48小时图使用hourly真实桶，缺失小时留白且当前小时不混
   assert.equal(document.getElementById('telemetryHourlyPreviousTotal').textContent, '3');
   assert.equal(document.getElementById('telemetryHourlyCurrent').hidden, false);
   assert.match(document.getElementById('telemetryHourlyCurrent').textContent, /不纳入/);
-  assert.match(document.getElementById('telemetryHourlyComparison').textContent, /\+2 次 · 覆盖不完整，不计算百分比/);
+  const comparison=document.getElementById('telemetryHourlyComparison');
+  assert.match(comparison.textContent, /\+2 次.*覆盖不完整/);
+  assert.equal(comparison.children[0].title,'覆盖不完整，不计算百分比');
+  assert.doesNotMatch(comparison.textContent,/%/);
   assert.match(tableRows.find(row => row.textContent.includes('未观测')).textContent, /未观测/);
+});
+
+test('同轴 24 小时对比可点按、逐小时查看；零值落在基线，缺口不连线，缩放和刷新保持选择',async()=>{
+  const {$,run}=await mountedConfig(),svg=$('hourChart');
+  const render=()=>run('telemetryRenderHourly()');
+  run(`telemetryData.hourly={currentEpochHour:100,windowHours:48,
+    buckets:[{epochHour:52,total:2},{epochHour:53,total:4},{epochHour:55,total:3},{epochHour:76,total:0},{epochHour:77,total:4},{epochHour:99,total:2},{epochHour:100,total:9999}],
+    windows:{recent24h:{total:6,coverageHours:3},previous24h:{total:9,coverageHours:3}}}`);
+  svg.clientWidth=260;svg.clientHeight=124;svg.getBoundingClientRect=()=>({left:20,width:260});
+  render();
+  const marks=svg.children.filter(node=>node.getAttribute('data-total')!==null);
+  assert.equal(marks.length,6,'不能计入当前小时');
+  assert.equal(svg.children.filter(node=>node.tagName==='PATH').length,1,'只有相邻有记录的对照时段才可相连');
+  assert.equal(svg.getAttribute('viewBox'),'0 0 260 124');
+  assert.equal(svg.children.filter(node=>node.tagName==='TEXT'&&node.textContent.endsWith(':00')).length,5);
+  assert.ok(svg.children.some(node=>node.tagName==='TEXT'&&node.textContent==='0'));
+  const mark=(epoch,key)=>Number(marks.find(node=>node.getAttribute('data-epoch')===String(epoch)).getAttribute(key));
+  assert.equal(mark(76,'y')+mark(76,'height')/2,101);
+  assert.equal(mark(77,'y'),mark(53,'cy'),'两组等值请求在同一高度');
+  assert.equal(mark(77,'x')+mark(77,'width')/2,mark(53,'cx'),'相隔 24 小时对齐到同一刻度');
+  assert.match($('telemetryHourlyComparison').textContent,/-3 次.*覆盖不完整/);
+  assert.equal($('hourNext').disabled,true);
+  svg.onclick({clientX:20+mark(76,'x')+1});
+  assert.equal($('hourPrev').disabled,true);
+  assert.match($('hourReading').textContent,/01-04 04:00 UTC.*本期 0 次 · 上期 2 次/);
+  $('hourNext').onclick();$('hourNext').onclick();
+  assert.match($('hourReading').textContent,/06:00 UTC.*本期 未观测 · 上期 未观测/);
+  $('hourPrev').onclick();assert.match($('hourReading').textContent,/05:00 UTC.*本期 4 次 · 上期 4 次/);
+  svg.clientWidth=380;svg.redraw();render();
+  assert.equal(svg.getAttribute('viewBox'),'0 0 380 124');assert.equal(svg.dataset.epoch,'77');
+  assert.match($('hourReading').textContent,/05:00 UTC.*本期 4 次 · 上期 4 次/);
+  run(`telemetryData.hourly.windows={recent24h:{total:6,coverageHours:24},previous24h:{total:0,coverageHours:24}}`);render();
+  assert.match($('telemetryHourlyComparison').textContent,/前期为零/);assert.doesNotMatch($('telemetryHourlyComparison').textContent,/%/);
+  run(`telemetryData.hourly.windows.previous24h.total=12`);render();
+  assert.match($('telemetryHourlyComparison').textContent,/-50\.0%/);
+  run(`telemetryData.hourly.buckets=[{epochHour:55,total:0}];telemetryData.hourly.windows={previous24h:{total:0,coverageHours:1}};`);
+  delete svg.dataset.epoch;render();
+  assert.match($('hourReading').textContent,/本期 未观测 · 上期 0 次/);
+  assert.equal($('telemetryHourlyRecentTotal').textContent,'未知');
+  assert.equal($('telemetryHourlyPreviousTotal').textContent,'0');
+  assert.equal(svg.children.filter(node=>node.tagName==='CIRCLE').length,1);
+  run('telemetryData=null;telemetryError="读取失败"');render();
+  assert.equal($('telemetryHourly').dataset.state,'error');assert.equal($('hourFigure').hidden,true);
+  assert.equal(svg.children.length,0);assert.equal($('hourReading').textContent,'');assert.equal($('hourPrev').disabled,true);
 });
 
 test('缺失小时统计保持未知态且不补零', () => {
@@ -454,7 +633,7 @@ test('缺失小时统计保持未知态且不补零', () => {
   vm.runInContext("let telemetryData={hourly:null},telemetryLoading=false,telemetryError='';", context);
   context.telemetryCount = String;
   context.telemetrySetText = (id, value) => { document.getElementById(id).textContent = value; };
-  addFunction(context, 'telemetryDrawSeriesChart');
+  addFunction(context, 'telemetryDrawHourly');
   addFunction(context, 'telemetryRenderHourly');
   context.telemetryRenderHourly();
   assert.equal(document.getElementById('telemetryHourly').dataset.state, 'empty');
@@ -464,12 +643,7 @@ test('缺失小时统计保持未知态且不补零', () => {
   assert.match(document.getElementById('hourChart').getAttribute('aria-label'), /48 小时请求量未知/);
 });
 
-test('自定义签到接口 GET 无请求体保留，GET 请求体禁止，探针取消文案存在', () => {
-  const start = html.indexOf('<select id="siteClaimMethod"');
-  const htmlOptions = html.slice(start, html.indexOf('</select>', start));
-  assert.match(htmlOptions, /GET/);
-  assert.match(htmlOptions, /POST/);
-  assert.match(source, /method!=='POST'\)throw Error\(label\+'只有 POST 可以填写 JSON Body/);
+test('检测计划保留目标地址和端点安全显示', () => {
   assert.match(source, /function probeSafeTargetHost\(value\)/);
   assert.match(source, /function probeSafeEndpointPath\(value\)/);
 });
@@ -516,7 +690,7 @@ test('模型来源按钮走 testProvider 的 change 流程，目录筛选只改�
   betaButton.onclick();
   assert.equal(document.getElementById('testProvider').value, 'beta');
   assert.equal(vm.runInContext('catalog', context), null, '切换来源应先清除前一供应商目录');
-  assert.match(document.getElementById('modelStatus').textContent, /供应商已更换/);
+  assert.match(document.getElementById('modelStatus').textContent, /已更换连接/);
   await vm.runInContext('loadModels()', context);
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { name: 'ui.probeModels', payload: { providerId: 'beta', refresh: true } });
   assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('catalog.models', context))), ['beta-chat', 'beta-reasoning']);
@@ -537,6 +711,8 @@ test('Home 最近请求严格取前三条，安全显示真实耗时并可展开
   context.telemetryElapsed = value => Number.isFinite(value) && value >= 0 ? value + ' ms' : '未知';
   context.telemetryCount = String;
   addFunction(context, 'homeRequestKey');
+  addFunction(context, 'telemetryReadMetric');
+  addFunction(context, 'homeRequestUsage');
   addFunction(context, 'homeRequestDetail');
   addFunction(context, 'renderHomeRecent');
   context.renderHomeRecent();
@@ -568,6 +744,47 @@ test('Home 最近请求严格取前三条，安全显示真实耗时并可展开
   assert.match(contextDetail.textContent, /工具截断/);
   assert.match(contextDetail.textContent, /Token 用量/);
   assert.match(contextDetail.textContent, /未知/);
+
+  for (const [usage, expected] of [
+    [{ tokens: 0 }, '0 Token'],
+    [{ usage: { totalTokens: { known: true, tokens: 0 } } }, '0 Token'],
+    [{ usage: { totalTokens: { known: false, tokens: 0 } } }, null],
+    [{ usage: { totalTokens: { known: false, tokens: null } } }, null],
+  ]) {
+    recent[0] = { id: 'usage', ...usage };
+    vm.runInContext("homeExpandedRequest=''", context);
+    context.renderHomeRecent();
+    const row = feed.children[0];
+    assert.ok(row.querySelector('.request-meta').textContent.includes(expected ?? '用量未知'));
+    row.onclick();
+    const cell = row.querySelector('.request-detail').children[2];
+    assert.equal(cell.querySelector('b').textContent, expected ?? '未知');
+  }
+});
+
+test('首次运行直接引导添加连接，不尝试启动空配置', async () => {
+  const {$,calls,run}=await mountedConfig();
+  run("state.running=false;state.config.providers=[];draft.providers=[];selected='';renderStatus()");
+  assert.equal($('runToggle').textContent,'添加第一个连接');
+  let added=0;
+  $('addProviderBtn').click=()=>added++;
+  await $('runToggle').onclick();
+  assert.equal(run('activePage'),'providers');
+  assert.equal(added,1);
+  assert.ok(!calls.some(([name])=>name==='ui.start'));
+});
+
+test('桌面显示独立切换，立即保存、不污染连接草稿，失败后恢复实际状态', async () => {
+  const {$,run}=await mountedConfig();
+  run("aicode.invoke=async(name,args)=>{if(name==='ui.overlay.setAlways' && args.enabled)return {overlayAlways:true}; if(name==='ui.getState')return {overlayAlways:true,overlayActive:true};throw Error('模拟宿主拒绝')}");
+  const button=$('overlayAlwaysSwitch');
+  assert.equal(button.getAttribute('aria-checked'),'false');
+  await button.onclick();
+  assert.equal(button.getAttribute('aria-checked'),'true');
+  await button.onclick();
+  assert.equal(button.getAttribute('aria-checked'),'true');
+  assert.equal(button.disabled,false);
+  assert.equal(run('dirty'),false);
 });
 
 test('反代已停止时启动入口仍可调用服务操作', async () => {
@@ -582,7 +799,7 @@ test('反代已停止时启动入口仍可调用服务操作', async () => {
     },
   };
   context.toast = () => {};
-  vm.runInContext("let state={running:false,loading:false,config:{host:'127.0.0.1',port:8788,providers:[]},stats:{}},draft={},selected='',saving=false,probeRunning=false,serviceBusy=false,loadFailed=false,dirty=false;", context);
+  vm.runInContext("let state={running:false,loading:false,config:{host:'127.0.0.1',port:8788,providers:[{id:'a',upstream:'https://provider.example'}]},stats:{}},draft={},selected='',saving=false,probeRunning=false,serviceBusy=false,loadFailed=false,dirty=false;", context);
   context.validateConfigFields = () => {};
   context.collectProvider = () => {};
   context.renderProtectionSummary = () => {};
@@ -655,56 +872,7 @@ test('准备探针只生成计划，运行必须在用户勾选确认后调用�
   assert.equal(document.getElementById('probeRun').disabled, true);
 });
 
-test('设置草稿不会提前改写已保存状态摘要，成功保存后才更新', async () => {
-  const { context, ids, document } = makeHarness();
-  const saved = {
-    defaultProviderId: 'alpha', providers: [{ id: 'alpha', proxyCompact: true }],
-    compactEnabled: true, compactMaxTurns: 85, compactKeepTail: 70,
-    toolOutputTrim: true, toolOutputTrimChars: 6000, toolOutputKeepRecent: 15,
-    contextHint: true, contextHintInterval: 10,
-  };
-  context.seedConfig = saved;
-  context.aicode = { async invoke(name, payload) { assert.equal(name, 'ui.saveConfig'); return { config: payload }; } };
-  context.toast = () => {};
-  vm.runInContext("let state={config:seedConfig},draft=clone(seedConfig),selected='alpha',dirty=false,saving=false,probeRunning=false,serviceBusy=false,loadFailed=false,generation=0,modelsLoading=false,catalog=null,probePlanRevision=0; const providerHeaderDrafts=new Map();", context);
-  context.renderSaveBar = () => {};
-  context.telemetryCount = String;
-  context.renderModels = () => {};
-  context.setSavingLocked = () => {};
-  context.resetDeleteArm = () => {};
-  context.fillProvider = () => {};
-  context.fillService = () => {};
-  context.renderProbeModelPicker = () => {};
-  context.collect = () => {
-    const next = context.clone(vm.runInContext('draft', context));
-    next.compactEnabled = document.getElementById('compactEnabled').checked;
-    return next;
-  };
-  context.renderStatus = () => context.renderProtectionSummary();
-  addFunction(context, 'renderProtectionSummary');
-  addFunction(context, 'clearProbePlan');
-  addFunction(context, 'markDirty');
-  addFunction(context, 'markClean');
-  addFunction(context, 'save');
-  vm.runInContext(extractStatement("document.addEventListener('input',e=>"), context);
-  vm.runInContext('renderProtectionSummary()', context);
-  assert.equal(document.getElementById('overviewProtection').textContent, '3/3 项启用');
-
-  document.getElementById('compactEnabled').checked = false;
-  document.getElementById('compactEnabled').dispatchEvent(new context.Event('input', { bubbles: true }));
-  vm.runInContext('renderProtectionSummary()', context);
-  assert.equal(vm.runInContext('dirty', context), true);
-  assert.equal(document.getElementById('overviewProtection').textContent, '3/3 项启用', '未保存的设置不能冒充已生效状态');
-
-  assert.equal(await vm.runInContext('save()', context), true);
-  assert.equal(document.getElementById('overviewProtection').textContent, '0/3 项启用');
-  assert.equal(vm.runInContext('state.config.compactEnabled', context), false);
-  assert.equal(vm.runInContext('dirty', context), false);
-});
-
-test('签到和自动启动入口保留既有 DOM id', () => {
-  const ids = [...markup.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
-  for (const id of ['siteAdd', 'siteReload', 'siteAccounts', 'siteClaimAll', 'siteAutoEnabled', 'siteAutoMode', 'siteAutoTime', 'autoStart']) {
-    assert.ok(ids.includes(id), `缺少既有入口 id=${id}`);
-  }
+test('设置保留随插件自动启动入口，不再包含独立签到设置', () => {
+  assert.match(markup, /id="autoStart"/);
+  assert.doesNotMatch(markup, /data-settings-target="checkin"|id="settingsSiteAutoSwitch"/);
 });

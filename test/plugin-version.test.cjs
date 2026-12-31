@@ -5,7 +5,17 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
 const path = require('node:path');
+const fs = require('node:fs');
 const manifest = require('../plugin.json');
+
+test('清单 hook id 唯一，统计 handler 只声明一次', () => {
+  const ids = manifest.contributes.hooks.map((hook) => hook.id);
+  assert.equal(new Set(ids).size, ids.length);
+  const source = fs.readFileSync(path.join(__dirname, '../dist/main.js'), 'utf8');
+  for (const handler of ['compactionRunFinished', 'compactionRequestFinished', 'compactionToolStarted', 'compactionToolFinished']) {
+    assert.equal(source.split(`'hooks.${handler}':`).length - 1, 1, handler);
+  }
+});
 
 test('getState 与 overlay state 推送携带当前插件版本', { timeout: 10000 }, async (t) => {
   const child = spawn(process.execPath, [path.join(__dirname, '../dist/main.js')], { cwd: '/', env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });

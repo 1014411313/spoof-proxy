@@ -82,6 +82,61 @@ test('压缩 run 在发送前登记：finished 先到不多算，确认缺失也
   assert.equal(rt.saved().sessions.s.rounds, 0);
 });
 
+test('Codex turn、模型请求和工具调用按供应商/会话/子代理隔离并去重', { timeout: 15000 }, async (t) => {
+  const rt = runtime();
+  t.after(() => rt.stop());
+  const request = (providerId, requestId, actor = {}) => rt.call('hooks.compactionRequestFinished', {
+    sessionId: 'stats-session', providerId, requestId, status: 'success', ...actor,
+  });
+  const tool = (providerId, callId, actor = {}) => rt.call('hooks.compactionToolFinished', {
+    sessionId: 'stats-session', providerId, callId, status: 'success', ...actor,
+  });
+  await request('provider-a', 'request-1', { scope: 'main', agentName: null });
+  await request('provider-a', 'request-1', { scope: 'main', agentName: null });
+  await tool('provider-a', 'tool-1', { scope: 'main', agentName: null });
+  await tool('provider-a', 'tool-2', { scope: 'main', agentName: null });
+  await rt.call('hooks.compactionToolStarted', { sessionId: 'stats-session', providerId: 'provider-a', callId: 'tool-3', scope: 'main', agentName: null });
+  await tool('provider-a', 'tool-3', { scope: 'main', agentName: null });
+  await rt.call('hooks.compactionRunFinished', {
+    sessionId: 'stats-session', providerId: 'provider-a', runId: 'turn-main', status: 'success', scope: 'main', agentName: null,
+  });
+  await rt.call('hooks.compactionRunFinished', {
+    sessionId: 'stats-session', providerId: 'provider-a', runId: 'turn-main', status: 'success', scope: 'main', agentName: null,
+  });
+  await request('provider-a', 'request-sub', { scope: 'subagent', agentName: 'Explore' });
+  await request('provider-a', 'request-1', { scope: 'subagent', agentName: 'Explore' });
+  await tool('provider-b', 'tool-other-provider', { scope: 'main', agentName: null });
+
+  let state = await rt.call('ui.getState', { sessionId: 'stats-session' });
+  const buckets = state.compaction.turnStatsByProvider;
+  const main = buckets.find((item) => item.providerId === 'provider-a' && item.scope === 'main');
+  const subagent = buckets.find((item) => item.providerId === 'provider-a' && item.scope === 'subagent');
+  const other = buckets.find((item) => item.providerId === 'provider-b');
+  assert.deepEqual({ turns: main.turns, modelRequests: main.modelRequests, toolCalls: main.toolCalls, workItems: main.workItems }, { turns: 1, modelRequests: 1, toolCalls: 3, workItems: 4 });
+  assert.equal(main.totalTurns, 1);
+  assert.equal(subagent.modelRequests, 2);
+  assert.equal(other.toolCalls, 1);
+  await rt.call('hooks.compactionToolFinished', { sessionId: 'stats-session', providerId: 'provider-b', callId: 'tool-failed', status: 'error', scope: 'main', agentName: null });
+  const afterFailedTool = await rt.call('ui.getState', { sessionId: 'stats-session' });
+  assert.equal(afterFailedTool.compaction.turnStatsByProvider.find((item) => item.providerId === 'provider-b').failedToolCalls, 1);
+
+  await rt.call('ui.compactionRun', { action: 'start', sessionId: 'stats-session', operationId: 'stats-compact' });
+  await rt.call('ui.compactionRun', { action: 'bind', sessionId: 'stats-session', operationId: 'stats-compact', runId: 'compact-run' });
+  await rt.call('hooks.compactionRunFinished', {
+    sessionId: 'stats-session', providerId: 'provider-a', runId: 'compact-run', status: 'success', scope: 'main', agentName: null,
+  });
+  await rt.call('hooks.compactionConfirmed', { sessionId: 'stats-session', runId: 'compact-run', compacted: true });
+  state = await rt.call('ui.getState', { sessionId: 'stats-session' });
+  const resetMain = state.compaction.turnStatsByProvider.find((item) => item.providerId === 'provider-a' && item.scope === 'main');
+  assert.equal(resetMain.turns, 0);
+  assert.equal(resetMain.modelRequests, 0);
+  assert.equal(resetMain.toolCalls, 0);
+  assert.equal(resetMain.totalTurns, 1);
+  assert.equal(resetMain.totalModelRequests, 1);
+  assert.equal(resetMain.totalToolCalls, 3);
+  assert.equal(resetMain.window, 1);
+});
+
 test('压缩 run 登记 handler 仅 UI 可调用，且运行时阻止并发触发', { timeout: 15000 }, async (t) => {
   const rt = runtime();
   t.after(() => rt.stop());

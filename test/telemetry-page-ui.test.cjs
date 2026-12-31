@@ -9,7 +9,8 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../pages/config.html'), 'utf8');
 const css = fs.readFileSync(path.join(__dirname, '../pages/assets/ui.css'), 'utf8');
 const script = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1]).find(value => value.trim());
-const telemetry = html.slice(html.indexOf('<section id="screen-telemetry"'), html.indexOf('<section id="screen-checkin"'));
+const telemetry = html.match(/<section id="screen-telemetry"[\s\S]*?(?=<section id="settingsPage")/)?.[0];
+assert.ok(telemetry, '统计面板应位于设置面板之前');
 
 function loadFunction(context, name) {
   const start = script.indexOf(`function ${name}(`);
@@ -40,7 +41,8 @@ test('遥测页严格按附件任务顺序组织并保留进入、返回与运�
   const positions = ordered.map(id => telemetry.indexOf(`id="${id}"`));
   assert.ok(positions.every(position => position >= 0));
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
-  assert.match(html, /data-go="telemetry"/);
+  const overview = html.match(/<section id="overviewPage"[\s\S]*?(?=<section id="providersPage")/)?.[0];
+  assert.match(overview, /<button\b[^>]*data-go="telemetry"/);
   assert.match(script, /\$\('backView'\)\.onclick=\(\)=>openPage\('overview'\)/);
   assert.match(script, /pageName==='telemetry'\)loadTelemetry\(\)/);
   assert.match(script, /aicode\.invoke\('ui\.telemetry\.query',\{days\}\)/);
@@ -140,7 +142,10 @@ test('分钟保留真实 total/succeeded，同时明确缺少 incomplete 与无�
   const source = script.slice(start, end);
   assert.match(source, /total: null, succeeded: null/);
   assert.match(source, /bucket\.succeeded \/ bucket\.total/);
-  assert.match(telemetry, /分钟桶只有请求总数与成功数；没有 incomplete 明细/);
+  assert.match(telemetry, /每分钟的总请求数计算成功占比，未完成的请求也计入总数/);
+  const colors = [...source.matchAll(/var\((--[\w-]+)\)/g)].map(match => match[1]);
+  assert.equal(new Set(colors).size, 4);
+  for (const color of colors) assert.ok(css.includes(color + ':'), `分钟柱缺少颜色 ${color}`);
   assert.match(script, /无记录，不按零请求处理/);
   assert.match(script, /含未完成于分母/);
   assert.match(telemetry, /name="telemetry-minute-range" value="30"/);

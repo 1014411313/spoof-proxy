@@ -1366,4 +1366,4 @@ function createTelemetry({ store, now = Date.now } = {}) {
   };
 }
 
-module.exports = { createTelemetry };
+module.exports = { createTelemetry, normalizeModelId };

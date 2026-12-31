@@ -92,6 +92,46 @@ function post(port, model) {
   });
 }
 
+test('超大 response.completed 事件（>64KiB）仍判成功，缺终事件记入 incompleteReasons', { timeout: 20000 }, async (t) => {
+  const big = 'x'.repeat(100000);
+  const completed = 'event: response.completed\ndata: ' + JSON.stringify({
+    type: 'response.completed',
+    response: { id: 'resp_big', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'text', text: big }] }], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
+  }) + '\n\n';
+  const upstream = await listen((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('content-type', 'text/event-stream');
+      res.end(req.headers['x-case'] === 'no-terminal' ? 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n' : completed);
+    });
+  });
+  const rt = runtime(upstream.address().port);
+  const free = await listen((_req, res) => res.end());
+  const port = free.address().port;
+  await new Promise((resolve) => free.close(resolve));
+  t.after(async () => { await rt.close(); await new Promise((resolve) => upstream.close(resolve)); });
+  await rt.call('ui.start', { port });
+  const send = (model, extra) => new Promise((resolve, reject) => {
+    const payload = Buffer.from(JSON.stringify({ model, input: 'hi', stream: true }));
+    const req = http.request({ hostname: '127.0.0.1', port, path: '/v1/responses', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': payload.length, ...extra } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject);
+    req.end(payload);
+  });
+  assert.equal(await send('big-completed-1'), 200);
+  const health = await rt.call('ui.getState');
+  assert.equal(health.stats.forwarded, 1, '超大终态事件算成功转发');
+  assert.equal(health.stats.forwardingOutcomes, 1);
+  assert.equal(health.stats.forwarding.successRate, 1);
+  assert.equal(health.stats.lastIncomplete, null);
+  assert.equal(await send('no-terminal-1', { 'x-case': 'no-terminal' }), 200);
+  const after = await rt.call('ui.getState');
+  assert.equal(after.stats.forwarded, 1);
+  assert.equal(after.stats.upstreamIncomplete, 1);
+  assert.equal(after.stats.lastIncomplete.reason, 'missing_terminal_event');
+  assert.equal(after.stats.lastIncomplete.lastEventType, 'response.output_text.delta');
+  assert.equal(after.stats.incompleteReasons.missing_terminal_event, 1);
+});
+
 test('200 SSE 有回复但缺终事件仍保留为未完成，分钟桶分类一致', { timeout: 15000 }, async (t) => {
   const upstream = await listen((req, res) => {
     req.resume();

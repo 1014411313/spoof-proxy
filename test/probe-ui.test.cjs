@@ -34,11 +34,11 @@ test('配置页所有 inline script 均可解析，探针卡片具备必要输�
   assert.doesNotMatch(html, /id="testKey"|测试密钥|所选密钥模型/);
   assert.match(html, /data-field="testApi"[\s\S]*?data-value="chat"[\s\S]*?data-value="responses"/);
   assert.ok(element('refreshModels').startsWith('<button '));
-  assert.ok(html.includes('id="refreshModels" type="button" disabled>读取模型 ↻'));
+  assert.ok(html.includes('id="refreshModels" type="button" disabled>读取模型列表 ↻'));
   assert.match(element('test'), /class="primary-button"/);
   assert.match(element('test'), /type="button" disabled/);
   assert.match(element('probeConfirm'), /type="checkbox"/);
-  assert.match(html, /probeConfirm[\s\S]*?我已核对目标与测试项，确认开始本次检测/);
+  assert.match(html, /probeConfirm[\s\S]*?我已核对本次连接、模型和请求项目，确认发送测试请求/);
   assert.match(element('probeRun'), /class="primary-button"/);
   assert.match(element('probeRun'), /type="button" disabled hidden/);
   assert.match(element('probeCancel'), /class="primary-button danger"/);
@@ -190,7 +190,7 @@ test('取消接口三态各自显示真实状态，目标摘要剔除凭据与�
   assert.ok(start >= 0 && end > start);
   const cancelCode = source.slice(start, end);
   for (const [result, expected, cancelled] of [
-    [{ status: 'cancelled', cancelled: true }, '已确认取消请求；正在等待当前检测返回结果。', true],
+    [{ status: 'cancelled', cancelled: true }, '已请求取消，正在等待当前检测结束。未完成项不计失败。', true],
     [{ status: 'not_running', cancelled: false }, '检测已结束；没有执行取消。', false],
     [{ status: 'refused', cancelled: false }, '取消未被接受；当前检测可能仍在运行。', false],
   ]) {

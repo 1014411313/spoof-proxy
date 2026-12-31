@@ -204,7 +204,7 @@ test('原生压缩阈值兼容旧配置、校验边界并动态更新状态', { 
   const rt = runtime({ port, providers: [], defaultProviderId: '', autoStart: false });
   t.after(() => rt.stop());
 
-  assert.equal((await rt.call('ui.getState')).compaction.threshold, 100);
+  assert.equal((await rt.call('ui.getState')).compaction.threshold, 90);
   for (const nativeCompactInterval of [1, 1000]) {
     await rt.call('tools.config', { nativeCompactInterval });
     assert.equal((await rt.call('ui.getState')).compaction.threshold, nativeCompactInterval);
@@ -216,7 +216,7 @@ test('原生压缩阈值兼容旧配置、校验边界并动态更新状态', { 
   const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '../schemas/proxy_config.input.json'), 'utf8'));
   assert.deepEqual(schema.properties.nativeCompactInterval, {
     type: 'integer', minimum: 1, maximum: 1000,
-    description: '原生压缩轮数阈值；达阈值后由活跃浮层发送 /compress 并在确认后重置计数',
+    description: '自动压缩触发值：默认 90 条助手消息。长任务提前 5 条提醒，达到触发值尝试交接，超出 5 条时核实安全后尝试暂停。',
   });
 });
 
@@ -252,6 +252,11 @@ function runtime(stored, options = {}) {
     try { msg = JSON.parse(line); } catch { return; }
     if (msg.method === 'plugin.event') { events.push(msg.params); return; }
     if (msg.method === 'host.overlay.create') { overlayCalls.push({ method: msg.method, params: msg.params }); return options.overlayDenied ? send({ id: msg.id, error: { code: 'OVERLAY_NOT_AUTHORIZED', message: 'OVERLAY_NOT_AUTHORIZED: permission denied' } }) : send({ id: msg.id, result: { overlayId: 'fixture-overlay', surface: msg.params.surface } }); }
+    if (msg.method === 'host.overlay.update') {
+      overlayCalls.push({ method: msg.method, params: msg.params });
+      if (options.rejectPolicy === msg.params.visibilityPolicy) return send({ id: msg.id, error: { code: 'PARAM_INVALID', message: 'policy rejected' } });
+      return send({ id: msg.id, result: msg.params });
+    }
     if (msg.method === 'host.overlay.close') { overlayCalls.push({ method: msg.method, params: msg.params }); return send({ id: msg.id, result: { ok: true } }); }
     if (msg.method === 'host.overlay.postMessage') { overlayCalls.push({ method: msg.method, params: msg.params }); return send({ id: msg.id, result: { ok: true } }); }
     if (msg.method === 'host.overlay.self') { overlayCalls.push({ method: msg.method, params: msg.params }); return send({ id: msg.id, result: { overlayId: 'fixture-overlay', width: 52, height: 52 } }); }
@@ -261,7 +266,11 @@ function runtime(stored, options = {}) {
       if (!files.has(msg.params.path)) return send({ id: msg.id, error: { code: 'FILE_NOT_FOUND', message: 'not found' } });
       return send({ id: msg.id, result: { content: files.get(msg.params.path) } });
     }
-    if (msg.method === 'host.fs.write') { files.set(msg.params.path, msg.params.content); return send({ id: msg.id, result: {} }); }
+    if (msg.method === 'host.fs.write') {
+      if (msg.params.path === 'data://overlay.json' && options.overlayWriteFailed) return send({ id: msg.id, error: { message: 'write failed' } });
+      files.set(msg.params.path, msg.params.content);
+      return send({ id: msg.id, result: {} });
+    }
     const item = pending.get(msg.id);
     if (!item) return;
     pending.delete(msg.id);
@@ -270,11 +279,11 @@ function runtime(stored, options = {}) {
   });
   return {
     child, events, overlayCalls, files,
-    call(handler, args = {}) {
+    call(handler, args = {}, method = 'ui.invoke') {
       const id = ++seq;
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        send({ jsonrpc: '2.0', id, method: 'ui.invoke', params: { handler, args } });
+        send({ jsonrpc: '2.0', id, method, params: { handler, args } });
       });
     },
     stop() { child.kill('SIGTERM'); },
@@ -335,12 +344,81 @@ test('系统浮层可创建、贴边面板接收实时状态事件并可关闭',
   assert.equal(pushed.params.payload.type, 'state');
   assert.equal(pushed.params.payload.payload.running, false);
   assert.equal(pushed.params.payload.payload.stats.recent, undefined);
-  assert.equal(pushed.params.payload.payload.stats.trimmed, 0);
+  assert.equal(pushed.params.payload.payload.stats.inFlight, 0);
+  assert.equal(pushed.params.payload.payload.stats.clientErrors, 0);
+  assert.equal(pushed.params.payload.payload.stats.compacted, undefined);
+  assert.equal(pushed.params.payload.payload.stats.trimmed, undefined);
   const state = await rt.call('ui.getState');
+  assert.equal(state.stats.compacted, 0);
+  assert.equal(state.stats.trimmed, 0);
   assert.equal(state.overlayActive, true);
   const closed = await rt.call('ui.overlay.toggle');
   assert.deepEqual(closed, { ok: true, overlayActive: false });
   assert.equal(rt.overlayCalls.at(-1).method, 'host.overlay.close');
+});
+
+test('在途仅计实际转发，清统计保留并发，结束、断开及失败各回落一次', { timeout: 15000 }, async (t) => {
+  const { once } = require('node:events');
+  const upstream = await listen((req) => req.resume());
+  const port = await freePort();
+  const rt = runtime({ port, autoStart: false, defaultProviderId: 'a', providers: [{
+    id: 'a', upstream: `http://127.0.0.1:${upstream.address().port}`, apiKeys: [{ id: 'k', value: 'fixture' }],
+  }] });
+  t.after(() => { rt.stop(); upstream.close(); upstream.closeAllConnections(); });
+  await rt.call('ui.start');
+  await rt.call('ui.overlay.toggle');
+  const stats = async () => (await rt.call('ui.getState')).stats;
+  const hold = async () => {
+    const arrived = once(upstream, 'request');
+    const response = post(port, '/p/a/v1/test', {});
+    const [, gate] = await arrived;
+    return { gate, response };
+  };
+  async function expectPush(inFlight, clientErrors) {
+    for (let i = 0; i < 100; i++) {
+      const event = rt.events.findLast(e => e.name === 'proxy.status.changed')?.payload.stats;
+      const overlay = rt.overlayCalls.findLast(c => c.method === 'host.overlay.postMessage')?.params.payload.payload.stats;
+      if ([event, overlay].every(s => s?.inFlight === inFlight && s.clientErrors === clientErrors)) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail(`未收到首页及浮窗状态：在途 ${inFlight}，客户端错误 ${clientErrors}`);
+  }
+
+  assert.equal((await post(port, '/__spoof/health', {})).status, 200);
+  assert.equal((await post(port, '/p/missing/v1/test', {})).status, 404);
+  assert.equal((await stats()).forwardingAttempts, 0);
+  await expectPush(0, 1);
+  const first = await hold();
+  const second = await hold();
+  first.gate.write('{');
+  assert.equal((await stats()).inFlight, 2);
+  await expectPush(2, 1);
+  await rt.call('ui.clearStats');
+  const cleared = await stats();
+  assert.equal(cleared.forwardingAttempts, 0);
+  assert.equal(cleared.inFlight, 2);
+  await expectPush(2, 0);
+  first.gate.end('}');
+  assert.equal((await first.response).status, 200);
+  assert.equal((await stats()).inFlight, 1);
+  second.gate.end('{}');
+  assert.equal((await second.response).status, 200);
+  await expectPush(0, 0);
+
+  const failed = await hold();
+  const arrived = once(upstream, 'request');
+  const client = http.get(`http://127.0.0.1:${port}/p/a/v1/test`);
+  client.on('error', () => {});
+  const [, aborted] = await arrived;
+  assert.equal((await stats()).inFlight, 2);
+  const closed = once(aborted, 'close');
+  client.destroy();
+  await closed;
+  await expectPush(1, 0);
+  failed.gate.destroy();
+  assert.equal((await failed.response).status, 502);
+  assert.equal((await stats()).inFlight, 0);
+  await expectPush(0, 0);
 });
 
 test('浮层权限拒绝时反代仍可启动', { timeout: 15000 }, async (t) => {
@@ -370,6 +448,111 @@ test('重启后按持久化开关自动创建浮层', { timeout: 20000 }, async 
   assert.equal(boot.overlay.created, true);
   assert.equal(rt2.overlayCalls[0].method, 'host.overlay.create');
   assert.equal(rt2.overlayCalls[0].params.visibilityPolicy, 'foreground');
+  assert.equal((await rt2.call('ui.getState')).overlayAlways, false);
+});
+
+function overlayRuntime(t, prefs, options) {
+  const rt = runtime({ providers: [], autoStart: false }, options);
+  t.after(() => rt.stop());
+  const path = 'data://overlay.json';
+  if (prefs) rt.files.set(path, JSON.stringify(prefs));
+  return {
+    ...rt,
+    prefs: () => JSON.parse(rt.files.get(path)),
+    policies: () => rt.overlayCalls.filter(({ method }) => method === 'host.overlay.update').map(({ params }) => params),
+    setAlways: (enabled, method) => rt.call('ui.overlay.setAlways', { enabled }, method),
+  };
+}
+
+test('桌面显示仅允许页面以布尔值设置，关闭浮窗也可独立保存并经状态事件同步', { timeout: 10000 }, async (t) => {
+  const rt = overlayRuntime(t);
+  assert.equal((await rt.call('ui.getState')).overlayAlways, false);
+  for (const method of ['tool.invoke', 'hook.invoke']) await assert.rejects(rt.setAlways(true, method), /插件页面/);
+  for (const value of [undefined, 'true', 1, null]) await assert.rejects(rt.setAlways(value), /布尔值/);
+  assert.equal(rt.files.has('data://overlay.json'), false);
+  assert.deepEqual(await rt.setAlways(true), { ok: true, overlayAlways: true });
+  assert.deepEqual(rt.prefs(), { enabled: false, overlayAlways: true });
+  assert.equal((await rt.call('ui.getState')).overlayActive, false);
+  await new Promise(resolve => setTimeout(resolve, 160));
+  const event = rt.events.findLast(event => event.name === 'proxy.status.changed');
+  assert.equal(event.payload.overlayAlways, true);
+  assert.equal(event.payload.overlayActive, false);
+  assert.deepEqual(rt.overlayCalls, []);
+});
+
+test('桌面显示随重启、长按跟随及手动启停恢复，不把关闭状态改为自动启动', { timeout: 10000 }, async (t) => {
+  const rt = overlayRuntime(t, { enabled: false, overlayAlways: true });
+  assert.equal((await rt.call('ui.getState')).overlayAlways, true);
+  assert.equal((await rt.call('hooks.boot')).overlay.created, false);
+  await rt.call('ui.overlay.bindSession', { sessionId: 'child', slot: 'chat.session.menu' });
+  const expected = { surface: 'runtime-panel', visibilityPolicy: 'always' };
+  assert.deepEqual(rt.overlayCalls[0].params, expected);
+  await rt.call('ui.overlay.toggle');
+  assert.deepEqual(rt.prefs(), { enabled: false, overlayAlways: true });
+  await rt.call('ui.overlay.toggle');
+  assert.deepEqual(rt.overlayCalls.findLast(call => call.method === 'host.overlay.create').params, expected);
+  assert.deepEqual(rt.prefs(), { enabled: true, overlayAlways: true });
+  const restarted = overlayRuntime(t, rt.prefs());
+  assert.equal((await restarted.call('hooks.boot')).overlay.created, true);
+  assert.deepEqual(restarted.overlayCalls[0].params, expected);
+  assert.deepEqual(await restarted.setAlways(false), { ok: true, overlayAlways: false });
+  assert.deepEqual(restarted.prefs(), { enabled: true, overlayAlways: false });
+});
+
+test('显示范围使用创建和 ready 返回的窗口标识原位切换，关闭后清除旧标识', { timeout: 10000 }, async (t) => {
+  const rt = overlayRuntime(t, { enabled: true, overlayAlways: 'true' });
+  await rt.call('hooks.boot');
+  assert.equal(rt.overlayCalls[0].params.visibilityPolicy, 'foreground');
+  await rt.setAlways(true);
+  await rt.call('overlay.message', { payload: { type: 'ready', overlayId: 'new-overlay' } });
+  await rt.setAlways(false);
+  assert.deepEqual(rt.policies(), [
+    { overlayId: 'fixture-overlay', visibilityPolicy: 'always' },
+    { overlayId: 'new-overlay', visibilityPolicy: 'foreground' },
+  ]);
+  assert.equal(rt.overlayCalls.filter(call => ['host.overlay.create', 'host.overlay.close'].includes(call.method)).length, 1);
+  assert.equal((await rt.call('ui.getState')).overlayActive, true);
+  await rt.call('overlay.message', { type: 'closed' });
+  await rt.call('overlay.message', { type: 'ready' });
+  await assert.rejects(rt.setAlways(true), /关闭悬浮窗/);
+  assert.equal(rt.policies().length, 2);
+});
+
+test('宿主拒绝切换时不保存错误偏好，关闭失败提示可能仍对外显示', { timeout: 10000 }, async (t) => {
+  const options = { rejectPolicy: 'always' };
+  const rt = overlayRuntime(t, null, options);
+  await rt.call('ui.overlay.toggle');
+  await assert.rejects(rt.setAlways(true), /已恢复仅在 AiCode 内显示/);
+  assert.deepEqual(rt.policies().map(p => p.visibilityPolicy), ['always', 'foreground']);
+  assert.equal((await rt.call('ui.getState')).overlayAlways, false);
+  assert.deepEqual(rt.prefs(), { enabled: true, overlayAlways: false });
+  options.rejectPolicy = 'foreground';
+  await rt.setAlways(true);
+  await assert.rejects(rt.setAlways(false), /仍在其他应用/);
+  assert.equal((await rt.call('ui.getState')).overlayAlways, true);
+  assert.deepEqual(rt.prefs(), { enabled: true, overlayAlways: true });
+});
+
+test('开启桌面显示后保存失败回退至前台，回退失败则关闭窗口并提示', { timeout: 10000 }, async (t) => {
+  const options = { overlayWriteFailed: true };
+  const rt = overlayRuntime(t, { enabled: true }, options);
+  await rt.call('hooks.boot');
+  await assert.rejects(rt.setAlways(true), /保存失败/);
+  assert.deepEqual(rt.policies().map(p => p.visibilityPolicy), ['always', 'foreground']);
+  assert.equal((await rt.call('ui.getState')).overlayAlways, false);
+  options.rejectPolicy = 'foreground';
+  await assert.rejects(rt.setAlways(true), /已关闭悬浮窗/);
+  assert.equal((await rt.call('ui.getState')).overlayActive, false);
+  assert.equal(rt.overlayCalls.at(-1).method, 'host.overlay.close');
+  assert.deepEqual(rt.prefs(), { enabled: true });
+});
+
+test('并发更改显示范围和启停按调用顺序落盘，不互相覆盖', { timeout: 10000 }, async (t) => {
+  const rt = overlayRuntime(t);
+  await Promise.all([rt.setAlways(true), rt.call('ui.overlay.toggle'), rt.setAlways(false)]);
+  assert.equal(rt.overlayCalls[0].params.visibilityPolicy, 'always');
+  assert.deepEqual(rt.policies(), [{ overlayId: 'fixture-overlay', visibilityPolicy: 'foreground' }]);
+  assert.deepEqual(rt.prefs(), { enabled: true, overlayAlways: false });
 });
 
 test('持久化关闭后启动不创建浮层', { timeout: 20000 }, async (t) => {

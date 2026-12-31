@@ -230,7 +230,7 @@ test('运行中取消使用同一计划，取消后未完成项不计失败且�
   await nodes.probeCancel.onclick();
   assert.deepEqual(calls.map((call) => call.handler), ['ui.probePlan', 'ui.probeRun', 'ui.probeCancel']);
   assert.deepEqual(calls[2].payload, { planId: scenario.planId });
-  assert.equal(nodes.modelStatus.textContent, '已确认取消请求；正在等待当前检测返回结果。');
+  assert.equal(nodes.modelStatus.textContent, '已请求取消，正在等待当前检测结束。未完成项不计失败。');
   assert.equal(vm.runInContext('probeCancelled', context), true);
 
   releaseRun();

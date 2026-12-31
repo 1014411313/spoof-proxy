@@ -413,7 +413,7 @@ async function fixtureRequest(fixture, rt, port, route, body, options = {}) {
       ...options.headers,
     },
   });
-  const upstreamRequest = fixture.received.findLast((item) => item.body?.fixtureCase === body.fixtureCase);
+  const upstreamRequest = fixture.received.findLast((item) => item.body && (item.body.fixtureCase === body.fixtureCase || (body.model && item.body.model === body.model)));
   assert.ok(upstreamRequest, 'localhost mock 收到完整请求');
   assert.equal(upstreamRequest.headers.authorization, `Bearer ${FIXTURE_TOKEN}`);
   if (body.stream === true) assert.equal(upstreamRequest.body.stream, true);
@@ -971,7 +971,7 @@ test('runtime telemetry parses local fixture usage while preserving responses an
     assertKnown(modelGroup(await queryTelemetry(rt), body.model), 'totalTokens', 15);
   });
 
-  await t.test('Codex context hints retain standard instructions and the original stream flag', async () => {
+  await t.test('Codex 完整伪装：强制流式、补齐字段并保留上下文规则', async () => {
     await rt.call('tools.config', {
       compactEnabled: true, contextHint: true,
       providers: [
@@ -981,20 +981,27 @@ test('runtime telemetry parses local fixture usage while preserving responses an
     });
     try {
       for (const stream of [false, true]) {
-        const body = fixtureBody('fixture-codex-hint-' + stream, stream ? 'responses-sse' : 'responses-json', { stream });
-        const { response, upstreamRequest } = await fixtureRequest(fixture, rt, port, '/p/codex-fixture/v1/responses', body);
-        assert.equal(upstreamRequest.body.stream, stream);
+        const fixtureCase = stream ? 'responses-sse' : 'responses-json';
+        const body = fixtureBody('fixture-codex-hint-' + stream, fixtureCase, { stream });
+        const { response, upstreamRequest } = await fixtureRequest(fixture, rt, port, '/p/codex-fixture/v1/responses?fixtureCase=' + fixtureCase, body);
+        assert.equal(upstreamRequest.body.stream, true);
+        assert.equal(upstreamRequest.body.store, false);
+        assert.ok(upstreamRequest.body.include.includes('reasoning.encrypted_content'));
+        assert.equal(upstreamRequest.body.parallel_tool_calls, true);
+        assert.equal(Object.hasOwn(upstreamRequest.body, 'fixtureCase'), false);
+        assert.equal(upstreamRequest.body.input[0].type, 'message');
+        assert.deepEqual(upstreamRequest.body.input[0].content, [{ type: 'input_text', text: BODY_SENTINEL }]);
+        assert.match(upstreamRequest.body.client_metadata.session_id, /^[0-9a-f-]{36}$/);
+        assert.equal(upstreamRequest.body.prompt_cache_key, upstreamRequest.body.client_metadata.session_id);
         assert.match(upstreamRequest.body.instructions, /You are Codex, based on GPT-5/);
         assert.match(upstreamRequest.body.instructions, /Codex CLI/);
         assert.match(upstreamRequest.body.instructions, /反代上下文接续规则/);
-        const { instructions: _instructions, ...forwarded } = upstreamRequest.body;
-        assert.deepEqual(forwarded, body);
         assert.deepEqual(response.bytes, stream ? responsesSse : responsesJson);
       }
       const supplied = fixtureBody('fixture-codex-existing', 'responses-json', { instructions: 'caller instructions', stream: false });
-      const result = await fixtureRequest(fixture, rt, port, '/p/codex-fixture/v1/responses', supplied);
+      const result = await fixtureRequest(fixture, rt, port, '/p/codex-fixture/v1/responses?fixtureCase=responses-json', supplied);
       assert.ok(result.upstreamRequest.body.instructions.startsWith(supplied.instructions));
-      assert.equal(result.upstreamRequest.body.stream, false);
+      assert.equal(result.upstreamRequest.body.stream, true);
     } finally {
       await rt.call('tools.config', { compactEnabled: false, contextHint: false });
     }

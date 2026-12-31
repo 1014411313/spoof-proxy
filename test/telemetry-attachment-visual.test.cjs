@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '../pages/config.html'), 'utf8
 const css = fs.readFileSync(path.join(__dirname, '../pages/assets/ui.css'), 'utf8');
 const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1]);
 const script = scripts.find(value => value.includes('function telemetryRenderRecent('));
-const telemetry = html.slice(html.indexOf('<section id="screen-telemetry"'), html.indexOf('<section id="screen-checkin"'));
+const telemetry = between('<section id="screen-telemetry"', '<section id="settingsPage"', html);
 
 assert.ok(script, '必须保留 telemetry 真实脚本');
 

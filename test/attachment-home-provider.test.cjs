@@ -183,7 +183,9 @@ test('Home spark 使用真实分钟桶生成 area/line/dot，空数据不制造�
 
 test('运行与转发指标都有真实口径 hint，最近请求来自 state.stats.recent 且最多三条可展开', () => {
   const home = between('data-page-panel="overview"', 'data-page-panel="providers"', markup);
-  for (const id of ['upstreamErrors', 'runtimeLatency', 'trimmed', 'forwardingAttempts', 'forwarded', 'clientErrors']) {
+  assert.doesNotMatch(home, /工具截断|历史折叠|id="trimmed"/);
+  for (const id of ['upstreamErrors', 'runtimeLatency', 'inFlight', 'forwardingAttempts', 'forwarded', 'clientErrors']) {
+    assert.ok(home.includes(`id="${id}"`));
     const card = home.slice(Math.max(0, home.indexOf(`id="${id}"`) - 180), home.indexOf(`id="${id}"`) + 420);
     assert.match(card, /metric-hint/, `${id} 缺少 metric-hint`);
   }
@@ -199,22 +201,14 @@ test('运行与转发指标都有真实口径 hint，最近请求来自 state.st
   assert.match(functionSource('renderStatus'), /renderHomeRecent\(\)/);
 });
 
-test('Home 上下文严格为附件两条轨，不用静态百分比或第三条 hint 行', () => {
+test('Home 聊天历史保护概览卡已随设置入口一并移除', () => {
   const home = between('data-page-panel="overview"', 'data-page-panel="providers"', markup);
-  const context = home.slice(home.indexOf('id="overviewProtection"'));
-  ordered(context, ['id="overviewCompact"', 'class="progress-track"', 'id="overviewTrim"', 'class="progress-track"']);
-  assert.equal((context.match(/class="progress-track"/g) || []).length, 2);
-  assert.doesNotMatch(context, /id="overviewHint"/);
-  assert.doesNotMatch(context, /width:\s*(?:78|62)%/);
-  const summary = functionSource('renderProtectionSummary');
-  assert.match(summary, /compactKeepTail/);
-  assert.match(summary, /toolOutputTrimChars/);
-  assert.match(summary, /60000/);
+  assert.doesNotMatch(home, /id="overviewProtection"|id="overviewCompact"|id="overviewTrim"|class="card compact-summary"/);
+  assert.doesNotMatch(markup, /class="card compact-summary"/);
 });
-
 test('Providers 恢复标题总数、默认徽标、右侧密钥数和协议，搜索不改变总数', () => {
   const providers = between('data-page-panel="providers"', 'data-page-panel="diagnostics"', markup);
-  ordered(providers, ['id="providerSearch"', 'id="addProviderBtn"', '供应商连接', 'id="providerCountLabel"', 'id="providerList"', 'id="localApiUrl"', 'id="copyUrlBtn"']);
+  ordered(providers, ['id="providerSearch"', 'id="addProviderBtn"', '服务商连接', 'id="providerCountLabel"', 'id="providerList"', 'id="localApiUrl"', 'id="copyUrlBtn"']);
   const { context, nodes } = providerHarness();
   context.renderProviderList();
   assert.equal(nodes.providerCountLabel.textContent, '3 个连接');
@@ -222,7 +216,7 @@ test('Providers 恢复标题总数、默认徽标、右侧密钥数和协议，�
   const alpha = nodes.providerList.children[0];
   assert.match(alpha.children[1].children[0].textContent, /Alpha/);
   assert.match(alpha.children[1].children[0].textContent, /默认/);
-  assert.equal(alpha.children[2].children[0].textContent, '2 密钥');
+  assert.equal(alpha.children[2].children[0].textContent, '2 把密钥');
   assert.equal(alpha.children[2].children[1].textContent, 'Responses');
   nodes.providerSearch.value = 'beta searchable';
   context.renderProviderList();
@@ -246,11 +240,11 @@ test('本地 API 与两个复制入口复制真实 URL，不复制展示前缀',
 });
 
 test('Provider Sheet 按附件连续字段/select/switch/footer 排列', () => {
-  const detail = between('id="providerDetail"', 'id="siteSelectedPanel"', markup);
+  const detail = between('id="providerDetail"', 'id="sheetFooter"', markup);
   ordered(detail, [
     'id="name"', 'id="upstream"', 'id="keys"', 'id="addKey"',
     'id="apiType"', 'id="tokenMode"', 'id="profile"', 'id="proxy"', 'id="extraHeaders"',
-    'id="providerNativeCompact"', 'id="providerContinueInNewSession"', 'id="providerCompactEnabled"',
+    'id="providerNativeCompact"', 'id="providerContinueInNewSession"',
     'id="stripStainless"', 'id="rewriteBody"',
   ]);
   for (const id of ['tokenMode', 'profile']) {
@@ -263,7 +257,7 @@ test('Provider Sheet 按附件连续字段/select/switch/footer 排列', () => {
   assert.ok(detail.indexOf('data-api-type-value="auto"') < detail.indexOf('data-api-type-value="chat"'));
   assert.ok(detail.indexOf('data-api-type-value="chat"') < detail.indexOf('data-api-type-value="responses"'));
   assert.ok(css.includes('.api-type-menu{position:absolute'));
-  for (const id of ['providerNativeCompact', 'providerContinueInNewSession', 'providerCompactEnabled', 'stripStainless', 'rewriteBody']) {
+  for (const id of ['providerNativeCompact', 'providerContinueInNewSession', 'stripStainless', 'rewriteBody']) {
     assert.match(detail, new RegExp(`<button\\b(?=[^>]*id="${id}")(?=[^>]*class="[^"]*switch)(?=[^>]*role="switch")[^>]*>`), `${id} 必须是 button.switch`);
   }
   assert.doesNotMatch(detail, /data-field="(?:apiType|tokenMode)"|provider-address-card|providerBack/);

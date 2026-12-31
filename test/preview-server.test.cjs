@@ -156,7 +156,13 @@ test('示例状态完整且保护阈值与生产默认一致，事件订阅和 c
   for (const field of ['compactEnabled', 'nativeCompactInterval', 'compactMaxTurns', 'compactKeepTail', 'compactHandoff', 'toolOutputTrim', 'toolOutputTrimChars', 'toolOutputKeepRecent', 'contextHint', 'contextHintInterval']) assert.equal(state.config[field], productionDefaults[field], field);
   assert.equal(state.config.providers[0].apiKeys[0].value, '****');
   assert.equal(state.compaction.model.modelId, 'example-text-model');
-  assert.equal((await invoke('ui.getState', { sessionId: 'unknown-example-session' })).compaction.model, null);
+  assert.equal(state.compaction.autoCompact, true);
+  assert.equal(state.compaction.assistantCount, 24);
+  assert.equal(state.compaction.rounds, 7);
+  const unknown = (await invoke('ui.getState', { sessionId: 'unknown-example-session' })).compaction;
+  assert.equal(unknown.model, null);
+  assert.equal(unknown.autoCompact, null);
+  assert.equal(unknown.assistantCount, null);
   const received = [], overlay = [];
   const off = window.aicode.events.on(event => received.push(event));
   window.aicode.overlay.onMessage(message => overlay.push(message));
@@ -171,6 +177,8 @@ test('示例状态完整且保护阈值与生产默认一致，事件订阅和 c
   await invoke('ui.saveConfig', config);
   assert.equal((await invoke('ui.getState')).compaction.thresholdReached, true);
   assert.equal((await invoke('ui.getState')).compaction.state, 'threshold_blocked_unverified');
+  assert.equal(overlay.at(-1).payload.compaction.assistantCount, 24);
+  assert.equal(overlay.at(-1).payload.compaction.threshold, 24);
   off();
   const count = received.length;
   await invoke('ui.clearStats');
@@ -292,7 +300,7 @@ test('模型目录按连接配置指纹失效，非连接配置与其他供应�
   await plan(invoke);
   const config = plain((await invoke('ui.getState')).config);
   config.providers[0].name = '示例名称变更';
-  config.providers[0].nativeCompact = false;
+  config.providers[0].autoCompact = false;
   config.providers[0].rewriteBody = true;
   config.providers[0].apiType = 'responses';
   config.providers[1].upstream = 'https://other-changed.example/v1';
@@ -465,7 +473,6 @@ function pageDom(markup = html) {
       return group?.children.find(button => button.getAttribute('aria-checked') === 'true');
     },
     querySelectorAll(selector) {
-      if (selector === '.provider-feature-actions button') return ['providerNativeCompact', 'providerContinueInNewSession', 'providerCompactEnabled'].map(id => ids.get(id));
       if (selector === '[data-probe-item]:checked') return all.filter(el => el.dataset.probeItem && el.checked);
       if (selector.startsWith('#providersPage button')) return [...ids.values()].filter(el => ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName));
       const field = selector.match(/\[data-([\w-]+)\]/)?.[1];
@@ -486,9 +493,12 @@ test('真实配置页脚本完成读取→规划→确认→结果/取消，并�
   for (const [, script] of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) if (script.trim()) vm.runInContext(script, context);
   await flush();
   assert.equal(ids.get('runState').textContent, '运行中', ids.get('loadErrorMessage').textContent);
-  assert.equal(ids.get('compactKeepTail').value, '70');
+  assert.equal(ids.get('compactKeepTail'), undefined, '设置页已移除历史折叠入口');
+  assert.equal(ids.get('nativeCompactInterval').value, '90');
+  assert.equal(ids.get('providerNativeCompact').dataset.providerToggle, 'autoCompact');
+  assert.deepEqual([...html.matchAll(/<button\b[^>]*\bdata-page="([^"]+)"/g)].map(match => match[1]), ['overview', 'providers', 'diagnostics', 'settings']);
   await ids.get('refreshModels').onclick();
-  assert.match(ids.get('modelStatus').textContent, /已读取 3 个可用模型/);
+  assert.match(ids.get('modelStatus').textContent, /已读取 3 个模型；点选本次待测模型/);
   ids.get('testModel').value = 'example-text-model';
   await ids.get('test').onclick();
   assert.equal(ids.get('probePlan').hidden, false);
@@ -512,7 +522,7 @@ test('真实配置页脚本完成读取→规划→确认→结果/取消，并�
   assert.equal(ids.get('save').disabled, false);
   controls.failNext('ui.saveConfig', '示例保存失败');
   assert.equal(await vm.runInContext('save()', context), false);
-  assert.match(ids.get('toast').textContent, /示例保存失败/);
+  assert.match(ids.get('toast').textContent, /保存失败，修改仍保留。请检查连接与设置后重试/);
   assert.equal(await vm.runInContext('save()', context), true);
   controls.pushStatus({ stats: { requests: 999 } });
   assert.equal(ids.get('requests').textContent, '999');
@@ -536,7 +546,12 @@ test('真实浮层脚本可收起展开、读取同会话状态并接收统计�
   await flush();
   assert.equal(ids.get('shell').hidden, false);
   assert.equal((await window.aicode.overlay.self()).width, 320);
-  assert.match(ids.get('compactionDetail').textContent, /preview-example-session/);
+  assert.equal(ids.get('sessionTitle').textContent, '示例会话');
+  assert.doesNotMatch(ids.get('compactionDetail').textContent, /preview-example-session/);
+  assert.equal(ids.get('roundCount').textContent, '24');
+  assert.match(ids.get('roundLimit').textContent, /90 条/);
+  assert.equal(ids.get('compactionState').textContent, '自动压缩已开启');
+  assert.match(ids.get('compactionDetail').textContent, /成功任务 7 \/ 8/);
   controls.pushStatus({ stats: { requests: 321, forwarded: 320, upstreamErrors: 1 } });
   assert.equal(ids.get('requests').textContent, 321);
   assert.match(ids.get('ratio').textContent, /320 转发 · 1 错误/);

@@ -1,9 +1,27 @@
 'use strict';
 
-const FIELDS = ['upstream', 'tokenMode', 'profile', 'proxy', 'extraHeaders', 'stripStainless', 'rewriteBody'];
+const FIELDS = ['upstream', 'tokenMode', 'profile', 'codexVersion', 'proxy', 'extraHeaders', 'stripStainless', 'rewriteBody'];
+const CODEX_LATEST_VERSION = '0.180.0';
+const CODEX_VERSION_OPTIONS = ['0.180.0', '0.179.0', '0.178.0', '0.177.4', '0.176.1', '0.175.0', '0.174.0', '0.170.0', '0.160.0', '0.46.0'];
+const CODEX_VERSION = /^\d+\.\d+\.\d+$/;
 const ID = /^[a-z][a-z0-9-]{0,63}$/;
 const MASK = '****';
 const MODEL_FEATURE_FIELDS = ['nativeCompact', 'continueInNewSession', 'proxyCompact'];
+
+function normalizeCodexVersion(value) {
+  if (value === undefined || value === null || value === '' || value === 'latest') return 'latest';
+  if (typeof value !== 'string' || value.length > 32 || !CODEX_VERSION.test(value)) throw new Error('Codex 版本号格式无效');
+  return value;
+}
+
+function codexVersionNumber(value) {
+  const version = normalizeCodexVersion(value);
+  return version === 'latest' ? CODEX_LATEST_VERSION : version;
+}
+
+function codexUserAgent(value) {
+  return `codex_cli_rs/${codexVersionNumber(value)} (Mac OS 15.0.0; arm64) xterm-256color`;
+}
 
 function normalizeModelFeatures(input, previous = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('模型覆盖必须为对象');
@@ -46,6 +64,7 @@ function normalizeProviders(input, previous = [], profiles = []) {
     const p = {
       id: item.id, name: item.name || item.id, upstream: item.upstream || '',
       tokenMode: item.tokenMode || 'bearer', profile: item.profile || 'codex',
+      codexVersion: normalizeCodexVersion(item.codexVersion === undefined ? old?.codexVersion ?? 'latest' : item.codexVersion),
       proxy: item.proxy || '', extraHeaders: item.extraHeaders || {},
       stripStainless: item.stripStainless !== false, rewriteBody: item.rewriteBody === true,
       apiType: item.apiType || 'auto', apiKeys: [],
@@ -53,8 +72,19 @@ function normalizeProviders(input, previous = [], profiles = []) {
       proxyCompact: item.proxyCompact === undefined ? old?.proxyCompact ?? old?.compactEnabled ?? item.compactEnabled ?? false : item.proxyCompact,
       nativeCompact: item.nativeCompact === undefined ? old?.nativeCompact ?? false : item.nativeCompact,
       continueInNewSession: item.continueInNewSession === undefined ? old?.continueInNewSession ?? false : item.continueInNewSession,
+      assistantTurnGuard: item.assistantTurnGuard === undefined ? old?.assistantTurnGuard ?? false : item.assistantTurnGuard,
+      codexIdentityStrip: item.codexIdentityStrip === undefined ? old?.codexIdentityStrip ?? true : item.codexIdentityStrip,
+      archiveProvider: item.archiveProvider === undefined ? old?.archiveProvider ?? 'auto' : item.archiveProvider,
       modelFeatures: normalizeModelFeatures(item.modelFeatures === undefined ? old?.modelFeatures || {} : item.modelFeatures, old?.modelFeatures || {}),
     };
+    const autoCompact = item.autoCompact === undefined ? old?.autoCompact : item.autoCompact;
+    if (autoCompact !== undefined) {
+      if (typeof autoCompact !== 'boolean') throw new Error('自动压缩开关必须为布尔值');
+      p.autoCompact = autoCompact;
+    }
+    if (typeof p.assistantTurnGuard !== 'boolean') throw new Error('供应商 100 轮守卫开关必须为布尔值');
+    if (typeof p.codexIdentityStrip !== 'boolean') throw new Error('供应商 Codex 身份头剥离开关必须为布尔值');
+    if (typeof p.archiveProvider !== 'string' || (p.archiveProvider !== '' && p.archiveProvider !== 'auto' && !ID.test(p.archiveProvider))) throw new Error('供应商归档模型选择无效');
     if (typeof p.compactEnabled !== 'boolean') throw new Error('供应商历史压缩开关必须为布尔值');
     if (typeof p.proxyCompact !== 'boolean') throw new Error('供应商反代历史折叠开关必须为布尔值');
     if (typeof p.nativeCompact !== 'boolean') throw new Error('供应商原生压缩开关必须为布尔值');
@@ -79,6 +109,11 @@ function normalizeProviders(input, previous = [], profiles = []) {
       }
       return [k, v];
     }));
+    if (p.profile === 'codex' || p.profile === 'custom') {
+      for (const key of Object.keys(p.extraHeaders)) {
+        if (key.toLowerCase() === 'user-agent' && /^codex_cli_rs\//.test(p.extraHeaders[key])) delete p.extraHeaders[key];
+      }
+    }
     const keys = item.apiKeys === undefined && old ? old.apiKeys : (item.apiKeys || []);
     if (!Array.isArray(keys) || keys.length > 128) throw new Error('每个供应商最多 128 个密钥');
     const keyIds = new Set();
@@ -123,6 +158,7 @@ function providerConfig(config, id) {
   return {
     ...config,
     ...provider,
+    autoCompact: provider.autoCompact ?? (config.nativeCompactBackground !== false && (provider.nativeCompact === true || provider.assistantTurnGuard === true)),
     compactEnabled: config.compactEnabled === true,
     proxyCompact: config.compactEnabled === true && provider.proxyCompact === true,
   };
@@ -158,4 +194,4 @@ function redactConfig(config) {
   return copy;
 }
 
-module.exports = { FIELDS, MASK, MODEL_FEATURE_FIELDS, normalizeModelFeatures, normalizeProviders, migrateConfig, providerConfig, routeRequest, targetUrl, redactConfig };
+module.exports = { FIELDS, MASK, MODEL_FEATURE_FIELDS, CODEX_LATEST_VERSION, CODEX_VERSION_OPTIONS, normalizeCodexVersion, codexVersionNumber, codexUserAgent, normalizeModelFeatures, normalizeProviders, migrateConfig, providerConfig, routeRequest, targetUrl, redactConfig };

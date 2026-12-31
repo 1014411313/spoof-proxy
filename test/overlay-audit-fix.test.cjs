@@ -21,9 +21,11 @@ test('悬浮统计的 DOM 朗读顺序与视觉顺序一致', () => {
   assert.match(html, /-webkit-tap-highlight-color:transparent/);
   assert.doesNotMatch(html, /@media\s*\((?:min|max)-width\s*:/);
   assert.match(html, /const EXPANDED_WIDTH=320, EXPANDED_HEIGHT=410/);
+  assert.match(html, /html,body\{[^}]*overflow:hidden/, '小球切换时外层不能被详情撑宽');
+  assert.match(html, /\.body\{[^}]*overflow:auto/, '超出屏幕限制时内层仍可查看');
 });
 
-test('浮层渲染注入 DOM 时保留稀疏点并将缺失值显示为未知', () => {
+test('浮层保留稀疏点，缺失计数不伪造，未取得真实返回模型显示暂无记录', () => {
   const source = ['function knownCount', 'function displayCount', 'function draw'].map((signature) => {
     const start = html.indexOf(signature);
     assert.notEqual(start, -1, `应找到 ${signature}`);
@@ -42,24 +44,63 @@ test('浮层渲染注入 DOM 时保留稀疏点并将缺失值显示为未知', 
     replaceChildren() { this.children = []; }
     append(child) { this.children.push(child); }
   }
-  const ids = new Map(['pluginVersion','successRate','rateCount','rateSparkline','requestModel','responseModel','collapsed','collapsedRequests','dot','tinyDot','title','requests','forwarded','upstreamErrors','compacted','trimmed','ratio','endpoint','error','compactionState','compactionDetail','manualCompress'].map(id => [id, new Element(id)]));
+  const ids = new Map(['pluginVersion','successRate','rateCount','rateSparkline','requestModel','responseModel','collapsed','collapsedRequests','dot','tinyDot','title','requests','forwarded','upstreamErrors','inFlight','clientErrors','ratio','endpoint','error','compactionState','compactionDetail','manualCompress'].map(id => [id, new Element(id)]));
   const nowMinute = Math.floor(Date.now() / 60000);
-  const sandbox = { Date, Number, Math, Map, Array, Object, Intl, setTimeout() { return 1; }, document: { getElementById: id => ids.get(id), createElement: tag => new Element(tag) } };
+  const sandbox = { Date: class extends Date { static now(){ return nowMinute * 60000; } }, Number, Math, Map, Array, Object, Intl, setTimeout() { return 1; }, document: { getElementById: id => ids.get(id), createElement: tag => new Element(tag) } };
   vm.createContext(sandbox);
-  vm.runInContext(`const $=id=>document.getElementById(id);let state={running:true,stats:{forwarded:0,upstreamErrors:1,compacted:0,trimmed:0},port:0,telemetry:{realtime:{minutes:[{minute:${nowMinute - 3},total:2,succeeded:2},{minute:${nowMinute - 1},total:3}] }},recentModels:{request:'nova-pro'}};let lastDrawRequests=null,autoRunning=false,compressing=false,autoStatus={kind:'disabled',text:'禁用',detail:''};\n${source}\nthis.drawOverlay=draw;`, sandbox);
+  vm.runInContext(`const $=id=>document.getElementById(id);let state={running:true,stats:{forwarded:0,upstreamErrors:1,compacted:0,trimmed:0},port:0,telemetry:{realtime:{minutes:[{minute:${nowMinute - 3},total:2,succeeded:2},{minute:${nowMinute - 1},total:3}] }},recentModels:{request:'nova-pro'}};let lastDrawRequests=null,lastReturnedModel='';\n${source}\nthis.drawOverlay=draw;`, sandbox);
   sandbox.drawOverlay();
   assert.equal(ids.get('requests').textContent, '—');
   assert.equal(ids.get('forwarded').textContent, '0', '真实的零值仍可显示');
   assert.equal(ids.get('upstreamErrors').textContent, '1');
+  assert.doesNotMatch(html,/历史折叠|工具截断/);
+  assert.equal(ids.get('inFlight').textContent, '—');
+  assert.equal(ids.get('clientErrors').textContent, '—');
+  vm.runInContext('state.stats.inFlight=3; state.stats.clientErrors=2; draw()',sandbox);
+  assert.equal(ids.get('inFlight').textContent,'3');
+  assert.equal(ids.get('clientErrors').textContent,'2');
+  assert.equal(ids.get('clientErrors').dataset.error,'true');
+  vm.runInContext('state.stats.inFlight=0; state.stats.clientErrors=0; draw()',sandbox);
+  assert.equal(ids.get('inFlight').textContent,'0');
+  assert.equal(ids.get('clientErrors').dataset.error,'false');
   assert.equal(ids.get('endpoint').textContent, '监听地址未知', '无端口时不编造默认端口');
   assert.equal(ids.get('ratio').hidden, false);
   assert.equal(ids.get('successRate').textContent, '未知', '成功计数缺失不能伪装成 0%');
   assert.match(ids.get('successRate').attributes['aria-label'], /数据不完整/);
-  assert.equal(ids.get('rateSparkline').children.length, 60);
-  assert.equal(ids.get('rateSparkline').children[0].dataset.state, 'empty', '稀疏分钟由前端按时间轴补齐为空档');
-  assert.equal(ids.get('rateSparkline').children[58].dataset.state, 'unknown', '有总量但成功字段缺失时显示未知');
+  const chart = ids.get('rateSparkline');
+  assert.equal(chart.hidden, false);
+  assert.equal(chart.children.length, 1, '只绘制有成功率的分钟');
+  assert.equal(chart.children[0].style.gridColumn, undefined, '有效分钟不再按时间留空位');
+  assert.match(html,/\.rate-sparkline\{display:flex;/);
+  const update = minutes => {
+    sandbox.minutes = minutes;
+    vm.runInContext('state.telemetry.realtime.minutes=minutes; draw()', sandbox);
+  };
+  for (const minutes of [[], [{minute:nowMinute,total:0}], [{minute:nowMinute-60,total:1,succeeded:1}], [{minute:nowMinute,total:3}]]) {
+    update(minutes);
+    assert.equal(chart.hidden,true);
+    assert.equal(ids.get('successRate').hidden,true);
+    assert.equal(chart.children.length,0);
+  }
+  assert.equal(ids.get('rateCount').textContent,'数据不完整');
+  update([{epochMinute:nowMinute,total:3,succeeded:0}]);
+  assert.equal(chart.hidden,false);
+  assert.equal(ids.get('successRate').hidden,false);
+  assert.equal(ids.get('successRate').textContent,'0%');
+  assert.equal(chart.children[0].dataset.state,'error');
+  update([{minute:nowMinute,total:2,succeeded:0},{minute:nowMinute-12,total:0},{minute:nowMinute-59,total:4,succeeded:4}]);
+  assert.deepEqual(chart.children.map(bar=>bar.dataset.state),['good','error']);
+  assert.ok(chart.children.every(bar=>bar.style.gridColumn===undefined));
+  assert.equal(ids.get('successRate').textContent,'66.7%');
+  update([{minute:nowMinute-59,total:4,succeeded:4},{minute:nowMinute,total:0}]);
+  assert.equal(chart.children.length,1);
+  update([]);
+  assert.equal(chart.hidden,true);
+  assert.equal(ids.get('rateCount').textContent,'暂无请求');
   assert.equal(ids.get('requestModel').textContent, 'nova-pro');
-  assert.equal(ids.get('responseModel').textContent, '未知');
+  assert.equal(ids.get('responseModel').textContent, '暂无记录');
+  assert.equal(ids.get('responseModel').attributes['aria-label'], '最近返回模型暂无记录');
+  assert.match(html, /id="responseModel"[^>]*aria-label="最近返回模型暂无记录">暂无记录<\/span>/);
 });
 
 test('压缩命令先完成发送，再写入 sent 并绑定 runId；只有明确拒绝码可判定 not_sent', async () => {
@@ -99,53 +140,29 @@ test('压缩命令先完成发送，再写入 sent 并绑定 runId；只有明�
   assert.deepEqual(events, ['send-resolved', 'sent'], '已入队后登记失败仍是 unknown，不进行 bind');
 });
 
-test('明确未入队可清理匹配 operation；unknown、sent/bound 与 ID 不匹配均保留', async () => {
-  const names = ['compressionRunReleased', 'cancelCompressionRun', 'cleanupUnsentAutoOperation', 'handleAutoCompressionFailure'];
-  const sources = names.map((name) => {
-    const match = html.match(new RegExp(`(?:async )?function ${name}\\([^\\n]+`));
-    assert.ok(match, `应找到 ${name}`);
-    return match[0];
-  });
-  const contextFor = (cancelResult, initialRecord = { status: 'pending', operationId: 'op-1' }) => {
-    const records = { key: initialRecord };
+test('手动命令只有明确未入队且后台同意取消才释放操作锁，未知投递不取消', async () => {
+  const names = ['compressionRunReleased', 'cancelCompressionRun', 'releaseManualOperation', 'finishManualFailure', 'runStateConfirmsStopped', 'runIdOf'];
+  const sources = names.map(name => html.match(new RegExp(`(?:async )?function ${name}\\([^\\n]+`))[0]);
+  for (const [delivery, consent, expected] of [['not_sent', true, true], ['not_sent', false, false], ['unknown', true, false], ['sent', true, false]]) {
     const calls = [];
+    let releases = 0;
     const sandbox = {
-      Date,
-      String,
-      aicode: { invoke: async (_handler, args) => { calls.push(args); return cancelResult; } },
-      setAutoStatus(...args) { sandbox.status = args; },
-      eventConfirms() { return false; },
-      setAutoRecord(key, value) { records[key] = value; },
-      getAutoRecord(key) { return records[key]; },
-      clearAutoRecord(key, operationId) { if (records[key]?.operationId !== operationId) return false; delete records[key]; return true; },
-      records,
-      calls,
+      aicode: {
+        invoke: async (_handler, args) => {
+          calls.push({ ...args });
+          return { status: consent ? 'released' : 'refused', released: consent, retained: !consent };
+        },
+        chat: { async getRunState() { return { running: true }; } },
+      },
+      releaseAutoLease() { releases += 1; },
     };
-    vm.createContext(sandbox);
-    vm.runInContext(`${sources.join('\n')}\nthis.api={cleanupUnsentAutoOperation,handleAutoCompressionFailure};`, sandbox);
-    return { api: sandbox.api, calls, records, sandbox };
-  };
-
-  const released = contextFor({ status: 'released', released: true, retained: false });
-  const didRelease = await released.api.cleanupUnsentAutoOperation('key', 's', 'op-1');
-  assert.equal(didRelease, true);
-  assert.equal(released.records.key, undefined);
-  assert.equal(JSON.stringify(released.calls), JSON.stringify([{ action: 'cancel', sessionId: 's', operationId: 'op-1', delivery: 'not_sent' }]));
-
-  const unknown = contextFor({ status: 'refused', released: false, retained: true });
-  await unknown.api.handleAutoCompressionFailure({ key: 'key', sessionId: 's', operationId: 'op-1', error: Object.assign(new Error('ambiguous transport error'), { delivery: 'unknown' }) });
-  assert.equal(unknown.calls.length, 0, 'unknown 不调用清理接口');
-  assert.equal(unknown.records.key.status, 'unconfirmed');
-  assert.equal(unknown.records.key.operationId, 'op-1');
-
-  const sentOrBound = contextFor({ status: 'refused', released: false, retained: true });
-  assert.equal(await sentOrBound.api.cleanupUnsentAutoOperation('key', 's', 'op-1'), false);
-  assert.equal(sentOrBound.records.key.operationId, 'op-1');
-
-  const mismatch = contextFor({ status: 'released', released: true, retained: false }, { status: 'pending', operationId: 'op-other' });
-  assert.equal(await mismatch.api.cleanupUnsentAutoOperation('key', 's', 'op-1'), false);
-  assert.equal(mismatch.calls.length, 0, '本地登记 operationId 不同，不调用运行时取消');
-  assert.equal(mismatch.records.key.operationId, 'op-other');
+    vm.runInNewContext(`let manualOperationState={sessionId:'s',operationId:'op-1'},manualOperationLease={},compressing=true;\n${sources.join('\n')}\nthis.api={finishManualFailure,releaseManualOperation,get locked(){return compressing}};`, sandbox);
+    assert.equal(sandbox.api.releaseManualOperation('op-other'), false);
+    assert.equal(await sandbox.api.finishManualFailure({ delivery }), expected);
+    assert.equal(sandbox.api.locked, !expected);
+    assert.equal(releases, Number(expected));
+    assert.deepEqual(calls, delivery === 'not_sent' ? [{ action: 'cancel', sessionId: 's', operationId: 'op-1', delivery }] : []);
+  }
 });
 
 test('手动压缩异常后仅在匹配 run 的运行态确认结束时释放操作锁', async () => {
@@ -196,6 +213,7 @@ test('手动压缩 UI 超时不会提前释放未决操作的锁或 lease', asyn
     sendCount: 0,
     $: (id) => id === 'actionStatus' ? actionStatus : button,
     draw() {},
+    state: {}, activeSessionId: 'session-1',
     async selectSession() { return 'session-1'; },
     async listRecentMessages() { listCount += 1; return { messages: [], complete: true }; },
     async getSessionState() { return { compaction: { sessionId: 'session-1' } }; },

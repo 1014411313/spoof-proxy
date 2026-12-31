@@ -18,7 +18,7 @@ async function listen(handler) {
 
 function runtime(upstreamPort) {
   const child = spawn(process.execPath, [path.join(__dirname, '../dist/main.js')], {
-    cwd: '/', env: process.env, stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: '/', env: {}, stdio: ['pipe', 'pipe', 'pipe'],
   });
   child.stdin.on('error', () => {});
   const files = new Map([['data://config.json', JSON.stringify({
@@ -29,6 +29,7 @@ function runtime(upstreamPort) {
     }],
   })]]);
   const pending = new Map();
+  let onModels;
   let seq = 0;
   const send = (message) => {
     if (!child.stdin.writable) return;
@@ -38,6 +39,11 @@ function runtime(upstreamPort) {
     let message;
     try { message = JSON.parse(line); } catch { return; }
     if (message.method === 'plugin.event') return;
+    if (message.method === 'host.overlay.postMessage') {
+      const models = message.params.payload.payload?.recentModels;
+      if (models) onModels?.(models);
+      return send({ id: message.id, result: { ok: true } });
+    }
     if (message.method === 'host.fs.stat') return send({ id: message.id, result: { exists: files.has(message.params.path), isDir: false } });
     if (message.method === 'host.fs.read') {
       return send(files.has(message.params.path)
@@ -55,6 +61,15 @@ function runtime(upstreamPort) {
     else item.resolve(message.result);
   });
   return {
+    modelsFor(request) {
+      return new Promise(resolve => {
+        onModels = models => {
+          if (models.request !== request) return;
+          onModels = null;
+          resolve(models);
+        };
+      });
+    },
     call(handler, args = {}) {
       const id = ++seq;
       return new Promise((resolve, reject) => {
@@ -108,6 +123,7 @@ test('响应模型识别及 responseModelSource 来源语义', { timeout: 20000 
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       res.setHeader('content-type', body.case === 'json' ? 'application/json' : 'text/event-stream');
       if (body.case === 'header' || body.case === 'priority') res.setHeader('x-litellm-upstream-model', 'upstream-header-model');
+      if (body.case === 'redacted') res.setHeader('x-upstream-model', 'sk-test-overlay-model-1234');
       if (body.case === 'json') {
         res.end(JSON.stringify({ id: 'resp-json', status: 'completed', model: 'upstream-json-model', output_text: 'ok' }));
       } else {
@@ -176,6 +192,22 @@ test('响应模型识别及 responseModelSource 来源语义', { timeout: 20000 
     assert.equal(row.responseModelId, 'upstream-header-model');
     assert.equal(row.responseModelSource, 'header');
     assert.equal(row.modelMismatch, 'requested_vs_response');
+  });
+
+  await t.test('悬浮窗重开后没有返回模型的新请求不覆盖上次实测响应头', async () => {
+    await rt.call('overlay.message', { type: 'ready' });
+    await rt.call('overlay.message', { type: 'closed' });
+    await recentFor({ case: 'none', model: 'request-without-model', stream: true });
+    const models = rt.modelsFor('request-without-model');
+    await rt.call('overlay.message', { type: 'ready' });
+    assert.deepEqual(await models, { request: 'request-without-model', response: 'upstream-header-model', responseSource: 'header' });
+  });
+
+  await t.test('被脱敏的返回模型不能写入悬浮窗或替代最后一次实测模型', async () => {
+    const models = rt.modelsFor('request-redacted');
+    const row = await recentFor({ case: 'redacted', model: 'request-redacted', stream: true });
+    assert.equal(row.responseModelId, '__redacted__');
+    assert.equal((await models).response, 'upstream-header-model');
   });
 
   await t.test('响应体模型优先于响应头', async () => {

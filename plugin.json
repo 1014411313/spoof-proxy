@@ -5,7 +5,7 @@
     "zh-CN": "聚流",
     "default": "UniProxy"
   },
-  "version": "1.2.76",
+  "version": "1.2.96",
   "publisher": "mi",
   "repository": "https://github.com/1014411313/spoof-proxy",
   "description": {
@@ -75,6 +75,24 @@
         "event": "agent.run.finished",
         "mode": "observe",
         "handler": "hooks.compactionRunFinished"
+      },
+      {
+        "id": "compaction-request-finished",
+        "event": "agent.request.finished",
+        "mode": "observe",
+        "handler": "hooks.compactionRequestFinished"
+      },
+      {
+        "id": "compaction-tool-started",
+        "event": "agent.tool.started",
+        "mode": "observe",
+        "handler": "hooks.compactionToolStarted"
+      },
+      {
+        "id": "compaction-tool-finished",
+        "event": "agent.tool.finished",
+        "mode": "observe",
+        "handler": "hooks.compactionToolFinished"
       },
       {
         "id": "compaction-confirmed",
@@ -150,6 +168,15 @@
       }
     ],
     "uiEntries": [
+      {
+        "id": "follow-session",
+        "title": {
+          "zh-CN": "在聚流中跟随",
+          "default": "Follow in UniProxy"
+        },
+        "slot": "chat.session.menu",
+        "handler": "ui.overlay.bindSession"
+      },
       {
         "id": "quick-settings",
         "title": {

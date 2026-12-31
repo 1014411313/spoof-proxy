@@ -147,7 +147,7 @@ function configProvider(id, upstream, profile, options = {}) {
   };
 }
 
-test('Codex Responses 仅在 rewriteBody=false 时补 instructions 并保留请求与响应语义', { timeout: 30000 }, async (t) => {
+test('Codex Responses 完整伪装：强制流式、归一字段、补 instructions 并保留响应语义', { timeout: 30000 }, async (t) => {
   const received = [];
   const upstream = await listen(async (req, res) => {
     const raw = await readBody(req);
@@ -190,13 +190,44 @@ test('Codex Responses 仅在 rewriteBody=false 时补 instructions 并保留请�
       custom: { keep: true },
     };
     const response = await request(port, '/v1/responses', body);
-    assert.equal(response.status, stream ? 202 : 201);
+    assert.equal(response.status, 202);
     const forwarded = received.at(-1);
     assert.equal(forwarded.method, 'POST');
     assert.equal(forwarded.url, '/v1/responses');
-    assert.equal(response.headers['content-type'], stream ? 'text/event-stream' : 'application/json; charset=utf-8');
-    assert.deepEqual(response.bytes, stream ? CODEX_SSE : CODEX_JSON);
+    assert.equal(response.headers['content-type'], 'text/event-stream');
+    assert.deepEqual(response.bytes, CODEX_SSE);
     codexRequests.push({ body, forwarded });
+  }
+
+  for (const { body, forwarded } of codexRequests) {
+    const sent = forwarded.body;
+    assert.equal(sent.stream, true);
+    assert.equal(sent.store, false);
+    assert.equal(sent.tool_choice, 'auto');
+    assert.equal(sent.parallel_tool_calls, true);
+    assert.deepEqual(sent.include, ['reasoning.encrypted_content']);
+    assert.deepEqual(sent.reasoning, { effort: 'medium', summary: 'auto' });
+    assert.equal(sent.instructions, CODEX_INSTRUCTIONS);
+    assert.equal(Object.hasOwn(sent, 'custom'), false);
+    assert.equal(sent.input[0].type, 'message');
+    assert.equal(sent.input[0].role, 'user');
+    assert.deepEqual(sent.input[0].content, [{ type: 'input_text', text: body.input[0].content }]);
+    assert.match(sent.prompt_cache_key, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(sent.client_metadata.session_id, sent.prompt_cache_key);
+    assert.equal(sent.client_metadata.originator, 'codex_cli_rs');
+    assert.equal(sent.client_metadata.thread_id, sent.client_metadata.session_id);
+    assert.match(sent.client_metadata['x-codex-window-id'], /^[0-9a-f-]{36}:0$/);
+    assert.equal(JSON.parse(sent.client_metadata['x-codex-turn-metadata']).thread_id, sent.client_metadata.thread_id);
+    // 头指纹
+    assert.equal(forwarded.headers.originator, 'codex_cli_rs');
+    assert.equal(forwarded.headers['session-id'], sent.client_metadata.session_id);
+    assert.equal(forwarded.headers['thread-id'], sent.client_metadata.thread_id);
+    assert.equal(forwarded.headers['x-client-request-id'], sent.client_metadata.thread_id);
+    assert.equal(forwarded.headers['x-codex-window-id'], sent.client_metadata['x-codex-window-id']);
+    assert.equal(forwarded.headers.accept, 'text/event-stream');
+    assert.equal(forwarded.headers['x-codex-exclude'], 'tools,usage.attribution');
+    assert.match(forwarded.headers['user-agent'], /^codex_cli_rs\/0\.180\.0 \(Mac OS \d+\.\d+\.\d+; arm64\) \S+$/);
+    assert.equal(Object.keys(forwarded.headers).some((key) => key.startsWith('x-stainless')), false);
   }
 
   const suppliedInstructions = {
@@ -204,9 +235,13 @@ test('Codex Responses 仅在 rewriteBody=false 时补 instructions 并保留请�
     instructions: 'Keep my existing instructions exactly.', stream: false, metadata: { source: 'fixture' },
   };
   const suppliedResponse = await request(port, '/v1/responses', suppliedInstructions);
-  assert.equal(suppliedResponse.status, 201);
-  assert.deepEqual(received.at(-1).body, suppliedInstructions);
-  assert.deepEqual(suppliedResponse.bytes, CODEX_JSON);
+  assert.equal(suppliedResponse.status, 202);
+  assert.deepEqual(suppliedResponse.bytes, CODEX_SSE);
+  const suppliedSent = received.at(-1).body;
+  assert.equal(suppliedSent.instructions, suppliedInstructions.instructions);
+  assert.equal(suppliedSent.stream, true);
+  assert.equal(Object.hasOwn(suppliedSent, 'metadata'), false);
+  assert.deepEqual(suppliedSent.input, [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'keep provided instructions' }] }]);
 
   const getResponse = await request(port, '/v1/responses?mode=fixture', undefined, { method: 'GET' });
   assert.equal(getResponse.status, 201);
@@ -227,29 +262,26 @@ test('Codex Responses 仅在 rewriteBody=false 时补 instructions 并保留请�
     model: 'codex-test', input: 'legacy rewrite', instructions: 'caller text', stream: false,
     custom: { retain: true },
   };
-  assert.equal((await request(port, '/p/rewrite/v1/responses', rewriteBody)).status, 201);
-  assert.deepEqual(received.at(-1).body, {
-    ...rewriteBody, store: false, include: [], parallel_tool_calls: false,
-  });
-  assert.equal(received.at(-1).body.instructions, rewriteBody.instructions);
-  assert.equal(received.at(-1).body.stream, false);
+  assert.equal((await request(port, '/p/rewrite/v1/responses', rewriteBody)).status, 202);
+  const rewriteSent = received.at(-1).body;
+  assert.equal(rewriteSent.instructions, rewriteBody.instructions);
+  assert.equal(rewriteSent.stream, true);
+  assert.equal(rewriteSent.store, false);
+  assert.deepEqual(rewriteSent.include, ['reasoning.encrypted_content']);
+  assert.equal(rewriteSent.parallel_tool_calls, true);
+  assert.equal(Object.hasOwn(rewriteSent, 'custom'), false);
 
   const rewriteDefaults = { model: 'codex-test', input: 'legacy defaults' };
   const rewriteDefaultsResponse = await request(port, '/p/rewrite/v1/responses', rewriteDefaults);
   assert.equal(rewriteDefaultsResponse.status, 202);
-  assert.deepEqual(received.at(-1).body, {
-    ...rewriteDefaults, instructions: CODEX_INSTRUCTIONS,
-    store: false, stream: true, include: [], parallel_tool_calls: false,
-  });
+  const defaultsSent = received.at(-1).body;
+  assert.equal(defaultsSent.instructions, CODEX_INSTRUCTIONS);
+  assert.equal(defaultsSent.store, false);
+  assert.equal(defaultsSent.stream, true);
+  assert.deepEqual(defaultsSent.include, ['reasoning.encrypted_content']);
+  assert.equal(defaultsSent.parallel_tool_calls, true);
   assert.deepEqual(rewriteDefaultsResponse.bytes, CODEX_SSE);
 
-  for (const { body, forwarded } of codexRequests) {
-    assert.deepEqual(forwarded.body, { ...body, instructions: CODEX_INSTRUCTIONS });
-    assert.equal(forwarded.body.stream, body.stream);
-    assert.equal(Object.hasOwn(forwarded.body, 'store'), false);
-    assert.equal(Object.hasOwn(forwarded.body, 'include'), false);
-    assert.equal(Object.hasOwn(forwarded.body, 'parallel_tool_calls'), false);
-  }
   assert.ok(received.every((entry) => entry.headers.authorization === 'Bearer fixture-only-secret'));
   assert.ok(received.every((entry) => !JSON.stringify(entry.body).includes('fixture-only-secret')));
 });

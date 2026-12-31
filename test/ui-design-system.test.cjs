@@ -28,20 +28,29 @@ test('薄荷森林画布、冷白表面、服务渐变和语义色 token 与唯�
   assert.match(css, /\.metric-card,\.card\{[^}]*box-shadow:0 4px 15px/);
 });
 
-test('真实语义结构覆盖运行、遥测、供应商、模型探针、签到与设置页面', () => {
+test('真实语义结构覆盖运行、遥测、供应商、模型探针与设置页面', () => {
   for (const selector of [
     '.app-shell', '.topbar', '.hero-actions', '.metric-grid', '.hero-chart', '.request-list',
     '.telemetry-panel', '.telemetry-hourly-panel', '.telemetry-hourly-table', '.telemetry-hourly-chart',
     '.providers-screen', '.provider-list', '.provider-row', '.provider-editor-screen', '.key-list', '.provider-section',
     '.model-choice', '.model-item', '.probe-overlay', '.probe-dialog', '.probe-plan', '.probe-checks',
-    '.site-workspace', '.site-card', '.site-detail-screen', '.site-account-row', '.site-account-actions',
     '.settings-screen', '.settings-stack', '.settings-section',
   ]) assert.ok(hasSelector(selector), `缺少真实语义布局选择器 ${selector}`);
 
-  for (const className of ['page-heading', 'bottom-nav', 'run-screen', 'status-hero', 'telemetry-screen', 'provider-list-screen', 'model-lab-screen', 'checkin-screen']) {
+  for (const className of ['page-heading', 'bottom-nav', 'run-screen', 'status-hero', 'telemetry-screen', 'provider-list-screen', 'model-lab-screen', 'settings-screen']) {
     assert.ok(html.includes(className), `DOM 缺少附件语义类 ${className}`);
   }
   assert.match(css, /\.page\.motion-enter\s*\{\s*animation:\s*screenIn 420ms/);
+});
+
+test('设置仅保留服务与高级分区，页面、脚本及样式均不再提供旧签到入口', () => {
+  const settings = html.slice(html.indexOf('id="settingsPage"'), html.indexOf('</main>'));
+  for (const key of ['target', 'section', 'anchor']) {
+    const values = [...settings.matchAll(new RegExp(`data-settings-${key}="([^"]+)"`, 'g'))].map(match => match[1]);
+    assert.deepEqual(values, ['service', 'advanced'], `设置 ${key} 与实际分区不一致`);
+  }
+  assert.doesNotMatch(html, /签到|\bcheckin\b|ui\.site\.|siteAuto|siteBrowser|siteAccounts/i);
+  assert.doesNotMatch(css, /\.(?:site-|checkin-)|#(?:siteAuto|settingsSiteAuto|screen-checkin)/i);
 });
 
 test('附件三列指标与 SVG 仪表保留，加载/错误/禁用/选中/dirty 有明确样式', () => {
@@ -49,7 +58,6 @@ test('附件三列指标与 SVG 仪表保留，加载/错误/禁用/选中/dirty
   assert.match(css, /\.gauge\s+\.gauge-value\s*\{[^}]*stroke-dasharray:201/);
   assert.match(css, /\.provider-choice\[aria-selected="true"\]/);
   assert.match(css, /\.model-choice\[aria-pressed="true"\]/);
-  assert.match(css, /\.site-card\[data-state="selected"\]/);
   assert.match(css, /\[aria-busy="true"\]/);
   assert.match(css, /\[aria-invalid="true"\]/);
   assert.match(css, /button:disabled\s*\{/);
@@ -67,7 +75,7 @@ test('交互保留44px触控，手机导航安全区、键盘 inset 与320/360/4
   assert.match(css, /--keyboard-inset/);
   const settings = html.slice(html.indexOf('id="settingsPage"'), html.indexOf('</main>'));
   assert.doesNotMatch(settings, /class="stepper|data-stepper=/);
-  assert.equal((settings.match(/<input type="range"/g) || []).length, 6);
+  assert.equal((settings.match(/<input type="range"/g) || []).length, 1);
 });
 
 test('附件动效使用 transform/opacity，运行呼吸、图表点、页面和 sheet 均有样式', () => {
@@ -93,7 +101,7 @@ test('完整动效默认启用，只在标准 prefers-reduced-motion 媒体查�
   assert.match(css, /\.page\.motion-enter\s*\{[^}]*opacity:\s*1;\s*transform:\s*none/);
 });
 
-test('未发明示例指标、账号或请求数据，真实 SVG/表格保留未知与断线', () => {
+test('未发明示例指标或请求数据，真实 SVG/表格保留未知与断线', () => {
   for (const fabricated of ['97.8%', '1,284', 'nova-pro', 'HTTP 200', '642 ms']) {
     assert.ok(!css.includes(fabricated), `CSS 不应引入虚构指标 ${fabricated}`);
   }
@@ -104,7 +112,7 @@ test('未发明示例指标、账号或请求数据，真实 SVG/表格保留未
   assert.match(html, /id="hourChart"[^>]*role="img"/);
   assert.match(html, /id="telemetryHourlyRows"/);
   assert.match(html, /id="telemetryTrend"[^>]*role="img"/);
-  for (const className of ['page screen run-screen', 'page screen providers-screen', 'page screen model-lab-screen', 'page screen checkin-screen', 'page screen settings-screen']) {
+  for (const className of ['page screen run-screen', 'page screen providers-screen', 'page screen model-lab-screen', 'page screen telemetry-screen', 'page screen settings-screen']) {
     assert.ok(html.includes(className), `缺少真实页面结构 ${className}`);
   }
   assert.ok(html.includes('telemetry-hourly-panel') && html.includes('telemetryPanel'), '应保留实际本地遥测数据宿主');

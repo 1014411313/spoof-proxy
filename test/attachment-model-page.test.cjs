@@ -141,7 +141,7 @@ test('模型行点击只select与toast，配置按钮才打开overlay', () => {
   assert.equal(nodes.modelList.children.length, 2);
   nodes.modelList.children[1].onclick();
   assert.deepEqual(selected, ['real-beta']);
-  assert.deepEqual(toasts, ['已选择 real-beta']);
+  assert.deepEqual(toasts, ['已选待测模型：real-beta']);
   assert.equal(opens, 0, '行点击不得开弹层');
   assert.match(source, /\$\('modelOpenProbe'\)\.onclick=\(\)=>showModelProbe\(true\)/);
 });
@@ -201,7 +201,7 @@ test('run异常和取消请求异常都显示真实终态，不残留loading或�
     if (options.deferRun) {
       await new Promise(resolve => setImmediate(resolve));
       await nodes.probeCancel.onclick();
-      assert.match(nodes.modelStatus.textContent, /取消请求失败/);
+      assert.match(nodes.modelStatus.textContent, /取消未确认；检测可能仍在运行/);
       releaseRun();
     }
     await running;

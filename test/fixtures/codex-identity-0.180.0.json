@@ -1,0 +1,136 @@
+{
+  "source": {
+    "repository": "https://github.com/openai/codex",
+    "tag": "rust-v0.180.0",
+    "files": [
+      "codex-rs/login/src/auth/default_client.rs",
+      "codex-rs/codex-api/src/requests/headers.rs",
+      "codex-rs/codex-api/src/endpoint/responses.rs",
+      "codex-rs/codex-api/src/common.rs",
+      "codex-rs/core/src/client.rs",
+      "codex-rs/core/src/responses_metadata.rs",
+      "codex-rs/core/src/turn_metadata.rs"
+    ]
+  },
+  "version": "0.180.0",
+  "originator": "codex_cli_rs",
+  "firstPartyOriginators": ["codex_cli_rs", "codex-tui", "codex_vscode", "Codex "],
+  "userAgent": {
+    "template": "codex_cli_rs/{version} (Mac OS {osVersion}; {arch}) {terminal}",
+    "default": "codex_cli_rs/0.180.0 (Mac OS 15.0.0; arm64) xterm-256color",
+    "regex": "^codex_cli_rs/\\d+\\.\\d+\\.\\d+ \\(Mac OS \\d+\\.\\d+\\.\\d+; (x86_64|arm64)\\) \\S+$",
+    "notes": "源码测试用正则要求操作系统版本为三段数字、架构为 x86_64 或 arm64、末尾终端 token 不含空格（TERM_PROGRAM/版本或 TERM 值）。旧插件的 'Mac OS 15.0; arm64) terminal' 两段版本且 terminal 不是真实终端取值。"
+  },
+  "requestHeaders": {
+    "always": [
+      "accept",
+      "authorization",
+      "content-type",
+      "originator",
+      "session-id",
+      "thread-id",
+      "user-agent",
+      "x-client-request-id",
+      "x-codex-exclude",
+      "x-codex-window-id"
+    ],
+    "withTurnMetadata": ["x-codex-turn-metadata"],
+    "conditional": [
+      "x-codex-beta-features",
+      "x-codex-turn-state",
+      "x-openai-subagent",
+      "x-codex-installation-id",
+      "x-codex-routing-hint",
+      "x-oai-attestation",
+      "x-codex-exclude-stream-fields",
+      "openai-beta",
+      "content-encoding"
+    ],
+    "forbiddenOnCodex": [
+      "x-stainless-lang",
+      "x-stainless-arch",
+      "x-stainless-os",
+      "x-stainless-runtime",
+      "x-stainless-runtime-version",
+      "x-stainless-package-version",
+      "x-aicode-session-id",
+      "x-session-id",
+      "session_id",
+      "x-client-session-id",
+      "x-conversation-id"
+    ],
+    "values": {
+      "accept": "text/event-stream",
+      "x-codex-exclude": "tools,usage.attribution",
+      "x-client-request-id": "{threadId}",
+      "session-id": "{sessionId}",
+      "thread-id": "{threadId}",
+      "x-codex-window-id": "{threadId}:{windowNumber}"
+    }
+  },
+  "body": {
+    "fields": [
+      "model",
+      "stream",
+      "service_tier",
+      "input",
+      "tools",
+      "tool_choice",
+      "parallel_tool_calls",
+      "reasoning",
+      "store",
+      "stream_options",
+      "include",
+      "prompt_cache_key",
+      "prompt_cache_options",
+      "text",
+      "client_metadata",
+      "access_programs",
+      "request_country"
+    ],
+    "noTopLevelInstructions": true,
+    "defaults": {
+      "stream": true,
+      "store": false,
+      "tool_choice": "auto",
+      "parallel_tool_calls": true,
+      "include": ["reasoning.encrypted_content"]
+    },
+    "promptCacheKeyEqualsSessionId": true,
+    "sessionIdEqualsThreadId": true,
+    "clientMetadataKeys": [
+      "x-codex-installation-id",
+      "originator",
+      "session_id",
+      "thread_id",
+      "x-codex-window-id",
+      "turn_id",
+      "x-codex-turn-metadata"
+    ],
+    "turnMetadataFields": [
+      "installation_id",
+      "session_id",
+      "thread_id",
+      "turn_id",
+      "window_id",
+      "window_number",
+      "request_kind"
+    ],
+    "inputMessageShape": {
+      "type": "message",
+      "role": "user|assistant|developer",
+      "content": [{ "type": "input_text|output_text", "text": "..." }]
+    },
+    "instructionsInInput": "Codex 0.180.0 把基础指令作为 input 首条 role=developer 的 message 项发送；ResponsesApiRequest 没有顶层 instructions 字段。星驰兼容仍需顶层 instructions，保留为兼容字段。",
+    "idFormat": "thread/session/turn 使用 UUIDv7；window_id 为 {threadId}:{windowNumber}，windowNumber 从 0 起，自动压缩后递增"
+  },
+  "clientMetadataExample": {
+    "x-codex-installation-id": "UUID",
+    "originator": "codex_cli_rs",
+    "session_id": "UUIDv7",
+    "thread_id": "UUIDv7",
+    "x-codex-window-id": "UUIDv7:0",
+    "turn_id": "UUIDv7",
+    "x-codex-turn-metadata": "{\"installation_id\":\"UUID\",\"session_id\":\"UUIDv7\",\"thread_id\":\"UUIDv7\",\"turn_id\":\"UUIDv7\",\"window_id\":\"UUIDv7:0\",\"window_number\":0,\"request_kind\":\"turn\"}"
+  }
+}

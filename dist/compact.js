@@ -240,4 +240,4 @@ function applyToBody(body, config, url) {
 }
 
 
-module.exports = { DEFAULTS, settingsOf, protocolOf, applyToBody, compactItems, safeBoundaries, trimItems, trimText };
+module.exports = { DEFAULTS, settingsOf, protocolOf, applyToBody, compactItems, safeBoundaries, excerpt, trimItems, trimText };

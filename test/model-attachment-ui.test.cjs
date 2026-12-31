@@ -60,7 +60,7 @@ test('模型列表严格使用动态上游模型，保留附件行结构且不�
   vm.runInContext(functionBody('renderModelList', 'function showModelProbe'), context);
   context.renderModelList();
   assert.equal(nodes.modelList.children.length, models.length);
-  assert.equal(nodes.modelCount.textContent, `${models.length} MODELS`);
+  assert.equal(nodes.modelCount.textContent, `${models.length} 个模型`);
   nodes.modelList.children.forEach((row, index) => {
     assert.equal(row.className, 'model-choice model-item reveal');
     assert.equal(row.children[0].className, 'model-status');
@@ -110,17 +110,30 @@ test('独立 probe overlay 可打开关闭，运行中不可关闭并恢复触�
   assert.equal(opener.focused, true);
 });
 
-test('首页遥测入口保留真实导航绑定并触发遥测加载', () => {
-  assert.match(source, /for\(const button of document\.querySelectorAll\('\[data-go\]'\)\)button\.onclick=\(\)=>openPage\(\(\{providers:'providers',telemetry:'telemetry',settings:'settings'\}\)\[button\.dataset\.go\]\)/);
+test('首页真实导航绑定加载统计，连接与设置可达，旧签到路由不可达', () => {
+  const labels = source.match(/^const viewLabels\s*=\s*\{[\s\S]*?\};/m)?.[0];
+  const openPage = source.match(/^function openPage\([\s\S]*?^}/m)?.[0];
+  const bind = source.split('\n').find(line => line.includes("document.querySelectorAll('[data-go]')"));
+  assert.ok(labels && openPage && bind, '缺少页面标题、路由或首页跳转绑定');
+  const buttons = ['telemetry', 'providers', 'settings', 'checkin'].map(go => ({ dataset: { go } }));
   const calls = [];
   const context = vm.createContext({
     saving: false, probeRunning: false, workspaceSheetKind: '', activePage: 'overview',
-    viewLabels: { overview: [], telemetry: [] }, siteBrowser: null, siteBrowserApproval: null, siteBatch: null, siteCountdownTimer: null,
-    renderPage() { calls.push('render'); }, loadTelemetry() { calls.push('telemetry'); }, loadSiteAccounts() {},
+    document: { querySelectorAll(selector) { assert.equal(selector, '[data-go]'); return buttons; } },
+    renderPage() { calls.push('render'); }, loadTelemetry() { calls.push('telemetry'); },
     closeWorkspaceSheet() {}, window: { scrollTo() {} }, $: () => ({ focus() {} }),
   });
-  vm.runInContext(functionBody('openPage', 'let siteAccounts'), context);
-  context.openPage('telemetry');
+  vm.runInContext([labels, openPage, bind].join('\n'), context);
+  const [telemetry, providers, settings, obsolete] = buttons;
+  telemetry.onclick();
   assert.equal(context.activePage, 'telemetry');
   assert.deepEqual(calls, ['render', 'telemetry']);
+  providers.onclick();
+  assert.equal(context.activePage, 'providers');
+  settings.onclick();
+  assert.equal(context.activePage, 'settings');
+  obsolete.onclick();
+  context.openPage('checkin');
+  assert.equal(context.activePage, 'settings');
+  assert.deepEqual(calls, ['render', 'telemetry', 'render', 'render']);
 });

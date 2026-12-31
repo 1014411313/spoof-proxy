@@ -161,6 +161,14 @@ test('旧配置迁移、脱敏回写与无效供应商校验', () => {
   assert.throws(() => providers.normalizeProviders([provider('../bad', '')]), /ID/);
   assert.throws(() => providers.normalizeProviders([provider('x', 'file:///etc/passwd')]), /HTTP/);
   assert.throws(() => providers.normalizeProviders([provider('x', ''), provider('x', '')]), /重复/);
+  assert.equal(providers.normalizeProviders([provider('x', '')])[0].codexVersion, 'latest');
+  assert.equal(providers.normalizeProviders([{ ...provider('x', ''), codexVersion: '0.160.0' }])[0].codexVersion, '0.160.0');
+  const legacyHeader = providers.normalizeProviders([{ ...provider('x', ''), profile: 'codex', extraHeaders: { 'user-agent': 'codex_cli_rs/0.160.0 (Mac OS 15.0.0; arm64) xterm-256color' } }])[0];
+  assert.equal(legacyHeader.extraHeaders['user-agent'], undefined);
+  assert.throws(() => providers.normalizeProviders([{ ...provider('x', ''), codexVersion: 'bad' }]), /Codex 版本/);
+  assert.equal(providers.codexUserAgent('latest'), 'codex_cli_rs/0.180.0 (Mac OS 15.0.0; arm64) xterm-256color');
+  assert.equal(providers.normalizeProviders([provider('x', '')])[0].assistantTurnGuard, false);
+  assert.equal(providers.normalizeProviders([{ ...provider('x', ''), assistantTurnGuard: true }])[0].assistantTurnGuard, true);
   assert.equal(providers.targetUrl('https://example.com/v1/responses', '/v1/responses/resp_1?x=1').href, 'https://example.com/v1/responses/resp_1?x=1');
 });
 
@@ -340,7 +348,7 @@ test('压缩 Responses 改写后移除编码头，本地鉴权不传上游', asy
   assert.equal(result.status, 200);
   assert.equal(got.headers['content-encoding'], undefined);
   assert.equal(got.headers['x-local-auth'], undefined);
-  assert.equal(got.body.stream, false);
+  assert.equal(got.body.stream, true);
   assert.equal(got.body.store, false);
 });
 
