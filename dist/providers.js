@@ -6,7 +6,7 @@ const CODEX_VERSION_OPTIONS = ['0.180.0', '0.179.0', '0.178.0', '0.177.4', '0.17
 const CODEX_VERSION = /^\d+\.\d+\.\d+$/;
 const ID = /^[a-z][a-z0-9-]{0,63}$/;
 const MASK = '****';
-const MODEL_FEATURE_FIELDS = ['nativeCompact', 'continueInNewSession', 'proxyCompact'];
+const MODEL_FEATURE_FIELDS = ['nativeCompact', 'proxyCompact'];
 
 function normalizeCodexVersion(value) {
   if (value === undefined || value === null || value === '' || value === 'latest') return 'latest';
@@ -33,6 +33,7 @@ function normalizeModelFeatures(input, previous = {}) {
       const prior = Object.prototype.hasOwnProperty.call(overrides, model) ? overrides[model] : {};
       const next = { ...prior };
       for (const [field, enabled] of Object.entries(value)) {
+        if (field === 'continueInNewSession') continue;
         if (!MODEL_FEATURE_FIELDS.includes(field)) throw new Error('模型覆盖字段无效');
         if (typeof enabled !== 'boolean') throw new Error('模型覆盖字段必须为布尔值');
         next[field] = enabled;
@@ -71,7 +72,6 @@ function normalizeProviders(input, previous = [], profiles = []) {
       compactEnabled: item.compactEnabled === undefined ? old?.compactEnabled ?? false : item.compactEnabled,
       proxyCompact: item.proxyCompact === undefined ? old?.proxyCompact ?? old?.compactEnabled ?? item.compactEnabled ?? false : item.proxyCompact,
       nativeCompact: item.nativeCompact === undefined ? old?.nativeCompact ?? false : item.nativeCompact,
-      continueInNewSession: item.continueInNewSession === undefined ? old?.continueInNewSession ?? false : item.continueInNewSession,
       assistantTurnGuard: item.assistantTurnGuard === undefined ? old?.assistantTurnGuard ?? false : item.assistantTurnGuard,
       codexIdentityStrip: item.codexIdentityStrip === undefined ? old?.codexIdentityStrip ?? true : item.codexIdentityStrip,
       archiveProvider: item.archiveProvider === undefined ? old?.archiveProvider ?? 'auto' : item.archiveProvider,
@@ -88,7 +88,6 @@ function normalizeProviders(input, previous = [], profiles = []) {
     if (typeof p.compactEnabled !== 'boolean') throw new Error('供应商历史压缩开关必须为布尔值');
     if (typeof p.proxyCompact !== 'boolean') throw new Error('供应商反代历史折叠开关必须为布尔值');
     if (typeof p.nativeCompact !== 'boolean') throw new Error('供应商原生压缩开关必须为布尔值');
-    if (typeof p.continueInNewSession !== 'boolean') throw new Error('供应商新会话接续开关必须为布尔值');
     if (typeof p.name !== 'string' || p.name.length > 120) throw new Error('供应商名称无效');
     if (typeof p.upstream !== 'string' || typeof p.proxy !== 'string') throw new Error('地址必须是字符串');
     p.upstream = p.upstream.trim().replace(/\/+$/, '');
@@ -159,8 +158,8 @@ function providerConfig(config, id) {
     ...config,
     ...provider,
     autoCompact: provider.autoCompact ?? (config.nativeCompactBackground !== false && (provider.nativeCompact === true || provider.assistantTurnGuard === true)),
-    compactEnabled: config.compactEnabled === true,
-    proxyCompact: config.compactEnabled === true && provider.proxyCompact === true,
+    compactEnabled: false,
+    proxyCompact: false,
   };
 }
 

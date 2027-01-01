@@ -352,7 +352,7 @@ function providerConfig(upstream, proxy = '') {
   return {
     id: 'fixture', name: 'localhost fixture', upstream, apiType: 'auto', profile: 'custom',
     rewriteBody: false, tokenMode: 'bearer', proxy, extraHeaders: {}, stripStainless: true,
-    compactEnabled: false, proxyCompact: false, nativeCompact: false, continueInNewSession: false,
+    compactEnabled: false, proxyCompact: false, nativeCompact: false,
     modelFeatures: {}, apiKeys: [{ id: 'fixture-key', value: FIXTURE_TOKEN }],
   };
 }
@@ -987,7 +987,7 @@ test('runtime telemetry parses local fixture usage while preserving responses an
     assertKnown(modelGroup(await queryTelemetry(rt), body.model), 'totalTokens', 15);
   });
 
-  await t.test('Codex 完整伪装：强制流式、补齐字段并保留上下文规则', async () => {
+  await t.test('Codex 完整伪装：强制流式、补齐字段，旧开关开启时也不注入反代上下文接续规则', async () => {
     await rt.call('tools.config', {
       compactEnabled: true, contextHint: true,
       providers: [
@@ -1011,12 +1011,13 @@ test('runtime telemetry parses local fixture usage while preserving responses an
         assert.equal(upstreamRequest.body.prompt_cache_key, upstreamRequest.body.client_metadata.session_id);
         assert.match(upstreamRequest.body.instructions, /You are Codex, based on GPT-5/);
         assert.match(upstreamRequest.body.instructions, /Codex CLI/);
-        assert.match(upstreamRequest.body.instructions, /反代上下文接续规则/);
+        assert.doesNotMatch(upstreamRequest.body.instructions, /反代上下文接续规则/);
         assert.deepEqual(response.bytes, stream ? responsesSse : responsesJson);
       }
       const supplied = fixtureBody('fixture-codex-existing', 'responses-json', { instructions: 'caller instructions', stream: false });
       const result = await fixtureRequest(fixture, rt, port, '/p/codex-fixture/v1/responses?fixtureCase=responses-json', supplied);
       assert.ok(result.upstreamRequest.body.instructions.startsWith(supplied.instructions));
+      assert.doesNotMatch(result.upstreamRequest.body.instructions, /反代上下文接续规则/);
       assert.equal(result.upstreamRequest.body.stream, true);
     } finally {
       await rt.call('tools.config', { compactEnabled: false, contextHint: false });
@@ -1318,7 +1319,7 @@ test('hour windows with no persisted activity report zero coverage without fabri
   assert.equal(hourly.windows.previous24h.usage.totalTokens.tokens, null);
 });
 
-test('runtime recent exposes only observed compaction booleans and never request content', { timeout: 30000 }, async (t) => {
+test('旧开关开启时完整转发历史和长工具输出，最近请求不含改写标记或请求内容', { timeout: 30000 }, async (t) => {
   const fixture = createFixtureServer();
   const upstream = await fixture.start();
   const port = await freePort();
@@ -1328,43 +1329,46 @@ test('runtime recent exposes only observed compaction booleans and never request
   };
   const rt = runtime({
     port, host: '127.0.0.1', autoStart: false, authEnabled: false,
-    compactEnabled: true, compactMaxTurns: 30, compactKeepTail: 20,
+    compactEnabled: true, compactMaxTurns: 30, compactKeepTail: 20, contextHint: true,
     toolOutputTrim: true, toolOutputTrimChars: 2000, toolOutputKeepRecent: 15,
     defaultProviderId: 'fixture', providers: [provider],
   });
   t.after(async () => { await rt.close(); await fixture.close(); });
   await rt.call('tools.start');
 
-  const foldedBody = {
-    model: 'fixture-folded', fixtureCase: 'folded', stream: false,
+  const historyBody = {
+    model: 'fixture-history', fixtureCase: 'history', stream: false,
     messages: Array.from({ length: 40 }, (_, index) => ({ role: 'user', content: `history-${index}` })),
   };
-  await sendRequest(port, '/v1/chat/completions', foldedBody);
   const privateToolOutput = `RUNTIME_COMPACTION_PRIVATE_SENTINEL${'x'.repeat(3000)}`;
-  const trimmedBody = {
-    model: 'fixture-trimmed', fixtureCase: 'trimmed', stream: false,
+  const toolBody = {
+    model: 'fixture-tool', fixtureCase: 'tool', stream: false,
     messages: [
       { role: 'assistant', tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'read', arguments: '{}' } }] },
       { role: 'tool', tool_call_id: 'call-1', content: privateToolOutput },
       ...Array.from({ length: 15 }, (_, index) => ({ role: 'user', content: `recent-${index}` })),
     ],
   };
-  await sendRequest(port, '/v1/chat/completions', trimmedBody);
-  await sendRequest(port, '/v1/chat/completions', {
+  const plainBody = {
     model: 'fixture-unobserved', fixtureCase: 'unobserved', stream: false,
     messages: [{ role: 'user', content: BODY_SENTINEL }],
-  });
+  };
+  const bodies = [historyBody, toolBody, plainBody];
+  for (const body of bodies) {
+    await sendRequest(port, '/v1/chat/completions', body);
+    const upstreamRequest = fixture.received.find((item) => item.body?.model === body.model);
+    assert.ok(upstreamRequest, `模拟上游应收到 ${body.model}`);
+    assert.deepEqual(upstreamRequest.body.messages, body.messages);
+  }
 
   const query = await queryTelemetry(rt);
-  const folded = query.recent.find((entry) => entry.modelId === foldedBody.model);
-  assert.equal(folded.compacted, true);
-  assert.equal(Object.hasOwn(folded, 'trimmed'), false);
-  const trimmed = query.recent.find((entry) => entry.modelId === trimmedBody.model);
-  assert.equal(trimmed.trimmed, true);
-  assert.equal(Object.hasOwn(trimmed, 'compacted'), false);
-  const unobserved = query.recent.find((entry) => entry.modelId === 'fixture-unobserved');
-  assert.equal(Object.hasOwn(unobserved, 'compacted'), false);
-  assert.equal(Object.hasOwn(unobserved, 'trimmed'), false);
+  for (const body of bodies) {
+    const row = query.recent.find((entry) => entry.modelId === body.model);
+    assert.ok(row, `最近请求应包含 ${body.model}`);
+    assert.equal(Object.hasOwn(row, 'compacted'), false);
+    assert.equal(Object.hasOwn(row, 'trimmed'), false);
+  }
+  assertNoLeak(JSON.stringify(query.recent), 'history-0');
   assertNoLeak(JSON.stringify(query.recent), 'RUNTIME_COMPACTION_PRIVATE_SENTINEL');
   assertNoLeak(JSON.stringify(query.recent), BODY_SENTINEL);
 });

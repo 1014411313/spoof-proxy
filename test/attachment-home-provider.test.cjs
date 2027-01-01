@@ -244,7 +244,7 @@ test('Provider Sheet 按附件连续字段/select/switch/footer 排列', () => {
   ordered(detail, [
     'id="name"', 'id="upstream"', 'id="keys"', 'id="addKey"',
     'id="apiType"', 'id="tokenMode"', 'id="profile"', 'id="proxy"', 'id="extraHeaders"',
-    'id="providerNativeCompact"', 'id="providerContinueInNewSession"',
+    'id="providerNativeCompact"', 'id="archiveProvider"', 'id="codexIdentityStrip"',
     'id="stripStainless"', 'id="rewriteBody"',
   ]);
   for (const id of ['tokenMode', 'profile']) {
@@ -257,7 +257,7 @@ test('Provider Sheet 按附件连续字段/select/switch/footer 排列', () => {
   assert.ok(detail.indexOf('data-api-type-value="auto"') < detail.indexOf('data-api-type-value="chat"'));
   assert.ok(detail.indexOf('data-api-type-value="chat"') < detail.indexOf('data-api-type-value="responses"'));
   assert.ok(css.includes('.api-type-menu{position:absolute'));
-  for (const id of ['providerNativeCompact', 'providerContinueInNewSession', 'stripStainless', 'rewriteBody']) {
+  for (const id of ['providerNativeCompact', 'codexIdentityStrip', 'stripStainless', 'rewriteBody']) {
     assert.match(detail, new RegExp(`<button\\b(?=[^>]*id="${id}")(?=[^>]*class="[^"]*switch)(?=[^>]*role="switch")[^>]*>`), `${id} 必须是 button.switch`);
   }
   assert.doesNotMatch(detail, /data-field="(?:apiType|tokenMode)"|provider-address-card|providerBack/);

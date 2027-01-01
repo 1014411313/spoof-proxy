@@ -44,8 +44,13 @@ function runtime(stored, options = {}) {
   const pending = new Map();
   const chatMessages = [];
   const stopCalls = [];
+  const waitCalls = [];
+  const sessionLists = [];
   const summaryReads = [];
   const sessionCreates = [];
+  const sessions = () => [options.sourceSession, ...(options.extraSessions || [])].filter(Boolean);
+  const getRunState = sessionId => options.getRunState ? options.getRunState(sessionId)
+    : { sessionId, run: options.runState || { running: false } };
   const lines = readline.createInterface({ input: child.stdout });
   let seq = 0;
   let stderr = '';
@@ -80,27 +85,52 @@ function runtime(stored, options = {}) {
       files.set(message.params.path, message.params.content);
       return send({ id: message.id, result: {} });
     }
+    if (message.method === 'host.chat.listSessions') {
+      sessionLists.push(message.params);
+      const { includeSubagents, limit } = message.params;
+      const rows = sessions().filter(item => includeSubagents || !item.parentId);
+      return send({ id: message.id, result: { sessions: rows.slice(0, limit) } });
+    }
     if (message.method === 'host.chat.getRunState') {
-      return send({ id: message.id, result: { sessionId: message.params.sessionId, run: options.runState || { running: false } } });
+      return send({ id: message.id, result: getRunState(message.params.sessionId) });
+    }
+    if (message.method === 'host.chat.waitForRun') {
+      waitCalls.push(message.params);
+      const { sessionId } = message.params;
+      const reply = result => send({ id: message.id, result });
+      if (options.waitForRun) return Promise.resolve(options.waitForRun(sessionId)).then(reply);
+      const state = getRunState(sessionId);
+      return reply({ ...state, timedOut: state.run.running });
+    }
+    if (message.method === 'host.chat.getSession' && options.sourceSession) {
+      const session = [...sessions(), options.nextSession].find(item => item?.id === message.params.sessionId);
+      return send({ id: message.id, result: { session } });
     }
     if (message.method === 'host.chat.listMessages') {
       summaryReads.push(message.params);
+      const history = message.params.sessionId === options.sourceSession?.id ? options.messages : options.targetMessages || [];
+      if (options.listMessages) return send({ id: message.id, result: options.listMessages(message.params, history) });
       return send({ id: message.id, result: { sessionId: message.params.sessionId, hasMore: false, messages: options.messages || [] } });
     }
     if (message.method === 'host.chat.createSession') {
       sessionCreates.push(message.params);
-      return send({ id: message.id, result: { session: options.nextSession } });
+      if (options.createSessionError) return send({ id: message.id, error: { code: 'WORKSPACE_UNAVAILABLE', message: '工作区不可用' } });
+      const finishCreate = () => send({ id: message.id, result: { session: options.nextSession } });
+      if (options.onCreate) return Promise.resolve(options.onCreate(options.messages)).then(finishCreate);
+      return finishCreate();
     }
     if (message.method === 'host.chat.sendMessage') {
       chatMessages.push(message.params);
-      if (options.sendMessageError) {
+      if (options.sendMessageError || (options.rejectSessionId && message.params.sessionId === options.rejectSessionId)) {
         return send({ id: message.id, error: { code: 'CHAT_UI_UNAVAILABLE', message: '聊天页不可用' } });
       }
       return send({ id: message.id, result: { sessionId: message.params.sessionId, accepted: true } });
     }
     if (message.method === 'host.chat.stop') {
       stopCalls.push(message.params);
-      return send({ id: message.id, result: { sessionId: message.params.sessionId, accepted: true } });
+      const { sessionId } = message.params;
+      const result = options.stop ? options.stop(sessionId) : { sessionId, accepted: true };
+      return send({ id: message.id, result });
     }
     if (message.method === 'host.notify') return send({ id: message.id, result: {} });
     if (message.method === 'plugin.event') return;
@@ -116,6 +146,8 @@ function runtime(stored, options = {}) {
     get stderr() { return stderr; },
     chatMessages,
     stopCalls,
+    waitCalls,
+    sessionLists,
     summaryReads,
     sessionCreates,
     files,
@@ -208,7 +240,9 @@ async function setup(t, options = {}) {
     }
     received.push({ headers: req.headers, body });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.end('data: {"type":"response.completed","response":{"id":"resp_bg","status":"completed","output":[]}}\n\n');
+    const output = req.headers['x-openai-subagent'] === 'compact'
+      ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '已完成初步检查，下一步运行测试。' }] }] : [];
+    res.end('data: ' + JSON.stringify({ type: 'response.completed', response: { id: 'resp_bg', status: 'completed', output } }) + '\n\n');
   });
   const port = await freePort();
   const rt = runtime({
@@ -422,25 +456,21 @@ const summary = {
   sessionId: 'bg-session-handoff', runId: 'compress-run', isContextSummary: true,
   timestamp: CLOCK_START + 1, content: '模拟摘要',
 };
-const nextSession = { id: 'next', providerId: 'codex', modelId: 'gpt-6.1-sol' };
-
-for (const [name, fixture, expected] of [
-  ['同一轮唯一新摘要且连接、模型一致，只发送一次摘要', {
-    messages: [{ ...summary, runId: 'other', content: '其他轮次' }, summary],
-  }, 'sent'],
-  ['确认缺少 runId 不读取摘要', { runId: null }, 'no-read'],
-  ['摘要属于别的会话', { messages: [{ ...summary, sessionId: 'other' }] }, 'no-create'],
-  ['摘要属于别的轮次', { messages: [{ ...summary, runId: 'other' }] }, 'no-create'],
-  ['普通消息不能冒充摘要', { messages: [{ ...summary, isContextSummary: false }] }, 'no-create'],
-  ['压缩前的旧摘要', { messages: [{ ...summary, timestamp: CLOCK_START - 1 }] }, 'no-create'],
-  ['存在两条匹配摘要时不猜测', { messages: [summary, { ...summary, content: '另一份摘要' }] }, 'no-create'],
-  ['新会话连接不匹配', { nextSession: { ...nextSession, providerId: 'other' } }, 'no-send'],
-  ['新会话模型不匹配', { nextSession: { ...nextSession, modelId: 'other' } }, 'no-send'],
+for (const [name, fixture, resume] of [
+  ['只有本轮唯一新摘要', {}, true],
+  ['确认缺少 runId', { runId: null }, true],
+  ['消息属于别的会话', { messages: [{ ...summary, sessionId: 'other' }] }, false],
+  ['摘要属于别的轮次', { messages: [{ ...summary, runId: 'other' }] }, true],
+  ['普通消息不能冒充交接', { messages: [{ ...summary, role: 'assistant', isContextSummary: false }] }, false],
+  ['压缩前的旧摘要', { messages: [{ ...summary, timestamp: CLOCK_START - 1 }] }, true],
+  ['存在两条摘要', { messages: [summary, { ...summary, content: '另一份摘要' }] }, true],
+  ['本轮出现用户消息', { messages: [{ role: 'user', content: '新任务' }] }, false],
+  ['标记缺少消息标识', { messages: [{ role: 'assistant', content: '【聚流待续】\n正文', timestamp: CLOCK_START + 1 }] }, true],
 ]) {
-  test(`主动压缩新会话续接：${name}`, { timeout: 30000 }, async (t) => {
+  test(`普通自动压缩：旧配置即使开启续接也不转发摘要，${name}`, { timeout: 30000 }, async (t) => {
     const { rt, port } = await setup(t, {
       provider: { autoCompact: true, continueInNewSession: true },
-      messages: [summary], nextSession, ...fixture,
+      messages: [summary], ...fixture,
     });
     const { sessionId } = summary;
     await observe(port, sessionId, turnHistory(90));
@@ -451,11 +481,11 @@ for (const [name, fixture, expected] of [
     if (fixture.runId !== null) confirmed.runId = summary.runId;
     await rt.call('hooks.compactionConfirmed', confirmed);
     await rt.call('hooks.compactionConfirmed', confirmed);
-    assert.deepEqual(rt.summaryReads.map(call => call.sessionId), expected === 'no-read' ? [] : [sessionId]);
-    assert.equal(rt.sessionCreates.length, expected === 'sent' || expected === 'no-send' ? 1 : 0);
+    assert.deepEqual(rt.summaryReads, [{ sessionId, after: CLOCK_START, limit: 20 }]);
+    assert.deepEqual(rt.sessionCreates, []);
     const sent = [{ sessionId, text: '/compress' }];
-    if (expected === 'sent') sent.push({ sessionId: nextSession.id, text: summary.content });
-    assert.deepEqual(rt.chatMessages, sent, '不发「继续」，仅允许将核实的摘要发到目标会话');
+    if (resume) sent.push({ sessionId, text: '继续' });
+    assert.deepEqual(rt.chatMessages, sent);
   });
 }
 
@@ -614,12 +644,12 @@ test('手动压缩：压缩请求本身不折叠也不记数，代理和宿主�
   assert.deepEqual(rt.sessionCreates, []);
 });
 
-async function setupHandoff(t, { scope = 'main', autoCompact = true, message = {}, continueInNewSession = false, runState } = {}) {
+async function setupHandoff(t, { scope = 'main', autoCompact = true, message = {}, runState, host } = {}) {
   const sessionId = 'handoff-' + scope;
   const runId = 'work-1';
   const messages = [{ sessionId, runId, role: 'assistant', timestamp: CLOCK_START + 1, content: '【聚流待续】\n进度与下一步', ...message }];
   const { rt, port, received } = await setup(t, {
-    provider: { autoCompact, continueInNewSession }, messages, runState, nextSession,
+    provider: { autoCompact }, messages, runState, ...host,
   });
   const boot = await rt.call('hooks.boot', { sessionId, runId, scope });
   assert.equal(boot.ok, true);
@@ -1011,21 +1041,613 @@ test('交接：取消压缩后撤销待确认状态，迟到确认不自动继�
   assert.deepEqual(rt.chatMessages,[{sessionId,text:'/compress'}]);
 });
 
-test('交接：开启新会话续接后，已完成且无待续标记也只向新会话发送一次摘要', async t => {
-  const handoff = await pendingHandoff(t, { continueInNewSession: true, message: { content: '任务已完成。' } });
-  const { rt, sessionId, messages, fresh, command, confirm, startedAt } = handoff;
+test('交接：已完成且无待续标记，即使旧配置开启续接也只在原会话继续一次', async t => {
+  const handoff = await pendingHandoff(t, {
+    message: { content: '任务已完成。' }, host: { provider: { autoCompact: true, continueInNewSession: true } },
+  });
+  const { rt, sessionId, messages, fresh, command, confirm } = handoff;
   assert.deepEqual(rt.summaryReads, []);
   messages.push({ ...fresh, runId: 'compress-1' });
   await rt.tick(2);
   await confirm();
   await confirm();
-  assert.deepEqual(rt.summaryReads, [
-    { sessionId, after: CLOCK_START, limit: 20 },
-    { sessionId, after: startedAt, limit: 200 },
-  ]);
-  assert.equal(rt.sessionCreates.length, 1);
-  assert.deepEqual(rt.chatMessages, [command, { sessionId: nextSession.id, text: fresh.content }]);
+  assert.deepEqual(rt.summaryReads, [{ sessionId, after: CLOCK_START, limit: 20 }]);
+  assert.deepEqual(rt.sessionCreates, []);
+  assert.deepEqual(rt.chatMessages, [command, { sessionId, text: '继续' }]);
 });
+
+const hostRoute = { providerId: 'host-provider', model: 'gpt-6.1-sol' };
+const targetSession = { id: 'new-handoff', ...hostRoute };
+const handoffBody = '已完成：核验运行记录。\n' + '待办：逐条检查回归结果。\n'.repeat(1000) + '关键文件：test/background-native-compact.test.cjs\n下一步：核对末尾标识-7231。';
+const handoffText = '【聚流待续】\n' + handoffBody;
+
+function messagePage({ sessionId, after, before, limit = 50 }, history) {
+  if (limit < 1 || limit > 200 || (after != null && before != null)) return null;
+  const rows = history.filter(m => (after == null || m.timestamp > after) && (before == null || m.timestamp < before));
+  return { sessionId, hasMore: rows.length > limit, messages: rows.slice(-limit) };
+}
+
+async function retainedWindow(t, { retained = 45, compacted = false, paged = false, stop = false, content = handoffText, host } = {}) {
+  const runState = { running: stop };
+  const options = {
+    runState, message: { id: 'current', sessionId: undefined, runId: undefined, content },
+    host: { listMessages: messagePage, sourceSession: { id: 'handoff-main', ...hostRoute }, nextSession: targetSession, ...host },
+  };
+  let handoff;
+  if (stop) {
+    handoff = await setupHandoff(t, options);
+    const { rt, sessionId, runId } = handoff;
+    await handoff.send(90);
+    await rt.tick(2);
+    await rt.call('hooks.compactionRequestFinished', { sessionId, runId, requestId: 'current', status: 'success', toolCalls: 0 });
+    await handoffState(handoff, 2000);
+    assert.deepEqual(rt.stopCalls, [{ sessionId }]);
+    runState.running = false;
+    await finish(rt, sessionId, runId, 'cancelled');
+    handoff.command = { sessionId, text: '/compress' };
+    handoff.startedAt = rt.savedCompaction().sessions[sessionId].pendingCompaction.startedAt;
+  } else {
+    handoff = await pendingHandoff(t, options);
+  }
+  const { rt, messages, startedAt, command } = handoff;
+  assert.deepEqual(rt.chatMessages, [command]);
+  assert.deepEqual(rt.sessionCreates, []);
+  const [receipt] = messages;
+  assert.ok(receipt.timestamp > CLOCK_START && receipt.timestamp <= startedAt);
+  receipt.isCompacted = compacted;
+  const history = [];
+  const add = (role, content, flags) => history.push({
+    id: 'old-' + history.length, timestamp: CLOCK_START - 5000 + history.length * 2, role, content, ...flags,
+  });
+  for (let i = 1; i <= 90; i++) {
+    const isCompacted = i <= 90 - retained;
+    add('user', '旧问题', { isCompacted });
+    add('assistant', i === 90 ? '【聚流待续】\n旧任务交接' : '旧回复' + i, { isCompacted });
+    if (paged || i === 90) {
+      for (let j = 0; j < 3; j++) add('tool', '工具结果', { toolName: 'lookup', isCompacted });
+    }
+  }
+  messages.unshift(...history);
+  messages.push(
+    { id: 'marker', role: 'user', timestamp: startedAt + 1, content: '压缩标记', isCompactionMarker: true },
+    { id: 'summary', role: 'assistant', timestamp: startedAt + 2, content: '【聚流待续】\n普通压缩摘要', isContextSummary: true },
+  );
+  await rt.tick(4);
+  handoff.initialReads = rt.summaryReads.length;
+  return handoff;
+}
+
+async function replayConfirmations(handoff) {
+  const { rt, sessionId, confirm } = handoff;
+  await confirm();
+  await Promise.all([confirm(), rt.call('hooks.compactionConfirmed', { sessionId, compacted: true })]);
+  const current = await handoffState(handoff, NEXT_SUMMARY_CHECK);
+  assert.ok(current.lastConfirmedAt);
+  assert.equal(rt.savedCompaction().sessions[sessionId].pendingCompaction, null);
+  return current;
+}
+
+function assertForwardedHandoff({ rt, command }) {
+  assert.equal(rt.sessionCreates.length, 1, '只允许创建一次新会话');
+  assert.equal(rt.chatMessages.length, 2, '只发一次压缩命令和一次完整交接');
+  const [first, sent] = rt.chatMessages;
+  assert.deepEqual(first, command);
+  assert.equal(sent.sessionId, targetSession.id);
+  assert.ok(sent.text.length <= 32000, '整条发送文本必须符合宿主字符上限');
+  assert.ok(sent.text.includes(handoffBody), '交接正文必须包含原始换行、中段和末尾，不能按 UTF-8 字节截断');
+  assert.equal(sent.text.indexOf(handoffBody), sent.text.lastIndexOf(handoffBody));
+  assert.doesNotMatch(sent.text, /旧任务交接|普通压缩摘要|工具结果/);
+  for (const value of rt.files.values()) assert.doesNotMatch(value, /末尾标识-7231/);
+}
+
+function handoffWorkers() {
+  const source = 'handoff-main';
+  const extraSessions = [
+    { id: 'grandchild', parentId: 'child' }, { id: 'idle', parentId: source },
+    { id: 'other-main' }, { id: 'other-worker', parentId: 'other-main' },
+    { id: 'child', parentId: source },
+  ];
+  const running = new Set(['child', 'grandchild', 'other-main', 'other-worker']);
+  const atCreate = [];
+  const stopped = new Set();
+  const host = {
+    extraSessions,
+    stop(sessionId) { stopped.add(sessionId); return { sessionId, accepted: true }; },
+    getRunState(sessionId) {
+      const active = running.has(sessionId);
+      return { sessionId, run: { running: active, status: active ? 'running' : 'idle', startedAt: CLOCK_START - 10 } };
+    },
+    waitForRun(sessionId) {
+      assert.ok(stopped.has(sessionId), '只能在该会话停止已受理后才等待其结束');
+      running.delete(sessionId);
+      return { sessionId, timedOut: false, run: { running: false, status: 'cancelled' } };
+    },
+    onCreate() { atCreate.push([...running].sort()); },
+  };
+  return { source, host, running, atCreate };
+}
+
+for (const runId of ['work-1', 'compress-1']) {
+  test(`交接停稳：原主会话 ${runId} 和多级子任务全停后才创建，不动空闲会话和其他树`, async t => {
+    const { source, host, running, atCreate } = handoffWorkers();
+    let ready = false;
+    const get = host.getRunState;
+    host.getRunState = id => {
+      const state = get(id);
+      if (ready && id === source) state.run.runId = runId;
+      return state;
+    };
+    const h = await retainedWindow(t, { host });
+    if (runId === 'compress-1') await h.rt.call('hooks.boot', { sessionId: source, runId, scope: 'main' });
+    running.add(source);
+    ready = true;
+    const current = await replayConfirmations(h);
+    assert.deepEqual(atCreate, [['other-main', 'other-worker']]);
+    assert.deepEqual(h.rt.stopCalls.map(c => c.sessionId).sort(), ['child', 'grandchild', source].sort());
+    assert.deepEqual(h.rt.waitCalls.map(c => c.sessionId).sort(), ['child', 'grandchild', source].sort());
+    assert.ok(h.rt.sessionLists.every(p => p.includeSubagents === true && p.limit === 200));
+    assert.equal(current.recovery.state, 'continued');
+    assertForwardedHandoff(h);
+  });
+}
+
+for (const [reason, change] of [
+  ['停止被拒', ({ host }) => { host.stop = sessionId => ({ sessionId, accepted: false }); }],
+  ['停止回执串会话', ({ host }) => { host.stop = () => ({ sessionId: 'other-main', accepted: true }); }],
+  ['等待超时', ({ host }) => { host.waitForRun = sessionId => ({ sessionId, timedOut: true, run: { running: false } }); }],
+  ['等待后仍忙', ({ host }) => { host.waitForRun = sessionId => ({ sessionId, timedOut: false, run: { running: true } }); }],
+  ['等待回执串会话', ({ host }) => { host.waitForRun = () => ({ sessionId: 'other-main', timedOut: false, run: { running: false } }); }],
+  ['等待回空闲但复查仍忙', ({ host }) => { host.waitForRun = sessionId => ({ sessionId, timedOut: false, run: { running: false } }); }],
+  ['状态串会话', ({ host }) => { host.getRunState = () => ({ sessionId: 'other-main', run: { running: false } }); }],
+  ['列表满 200 条', ({ host }) => { while (host.extraSessions.length < 199) host.extraSessions.push({ id: 'more-' + host.extraSessions.length }); }],
+  ['归属冲突', ({ host }) => { host.extraSessions.push({ id: 'child', parentId: 'other-main' }); }],
+  ['来源是子代理', ({ host, source }) => { host.sourceSession = { id: source, parentId: 'other-main', ...hostRoute }; }],
+  ['停止期间出现新子任务', ({ host, source }) => {
+    const wait = host.waitForRun;
+    host.waitForRun = id => { if (id === 'child') host.extraSessions.push({ id: 'late', parentId: source }); return wait(id); };
+  }],
+]) {
+  test(`交接停稳：${reason}，不创建也不补发`, async t => {
+    const workers = handoffWorkers();
+    change(workers);
+    const h = await retainedWindow(t, { host: workers.host });
+    const current = await replayConfirmations(h);
+    assert.deepEqual(h.rt.sessionCreates, []);
+    assert.deepEqual(h.rt.chatMessages, [h.command]);
+    assert.ok(h.rt.stopCalls.every(c => ['child', 'grandchild'].includes(c.sessionId)));
+    assert.ok(['failed', 'unconfirmed'].includes(current.recovery?.state));
+    if (['列表满 200 条', '归属冲突', '来源是子代理', '状态串会话'].includes(reason)) assert.deepEqual(h.rt.stopCalls, []);
+  });
+}
+
+test('交接停稳：主会话已换成新任务，不停止新任务也不开新会话', async t => {
+  const { source, host } = handoffWorkers();
+  const h = await retainedWindow(t, { host });
+  await h.rt.call('hooks.boot', { sessionId: source, runId: 'different-job', scope: 'main' });
+  await replayConfirmations(h);
+  assert.deepEqual(h.rt.stopCalls, []);
+  assert.deepEqual(h.rt.sessionCreates, []);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+for (const action of ['取消', '插话']) {
+  test(`交接停稳：等待子任务期间${action}，不创建也不代发`, async t => {
+    const { source, host } = handoffWorkers();
+    const wait = host.waitForRun;
+    host.waitForRun = async id => {
+      if (id === 'child') {
+        if (action === '取消') await h.rt.call('hooks.compactionRunFinished', { sessionId: source, runId: 'compress-1', status: 'cancelled', isCompaction: true });
+        else h.messages.push({ id: 'new-request', role: 'user', timestamp: CLOCK_START + 5, content: '先停一下' });
+      }
+      return wait(id);
+    };
+    const h = await retainedWindow(t, { host });
+    await replayConfirmations(h);
+    assert.ok(h.rt.waitCalls.some(c => c.sessionId === 'child'));
+    assert.deepEqual(h.rt.sessionCreates, []);
+    assert.deepEqual(h.rt.chatMessages, [h.command]);
+  });
+}
+
+test('交接停稳：运行状态暴露陌生任务 ID，不停止新任务', async t => {
+  const { source, host, running } = handoffWorkers();
+  const get = host.getRunState;
+  let ready = false;
+  host.getRunState = id => {
+    const state = get(id);
+    if (ready && id === source) state.run.runId = 'unseen-job';
+    return state;
+  };
+  const h = await retainedWindow(t, { host });
+  running.add(source);
+  ready = true;
+  await replayConfirmations(h);
+  assert.deepEqual(h.rt.stopCalls, []);
+  assert.deepEqual(h.rt.sessionCreates, []);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+test('交接停稳：主会话的预期停止结束事件不误判成用户取消', async t => {
+  const { source, host, running } = handoffWorkers();
+  const wait = host.waitForRun;
+  host.waitForRun = async id => {
+    if (id === source) await h.rt.call('hooks.compactionRunFinished', { sessionId: source, runId: 'compress-1', status: 'cancelled', isCompaction: true });
+    return wait(id);
+  };
+  const h = await retainedWindow(t, { host });
+  await h.rt.call('hooks.boot', { sessionId: source, runId: 'compress-1', scope: 'main' });
+  running.add(source);
+  await replayConfirmations(h);
+  assertForwardedHandoff(h);
+});
+
+test('交接停稳：等待接口只返回公开的 timedOut 和 run，仍须复核全部空闲后才交接', async t => {
+  const { host } = handoffWorkers();
+  const wait = host.waitForRun;
+  host.waitForRun = id => {
+    const { timedOut, run } = wait(id);
+    return { timedOut, run };
+  };
+  const h = await retainedWindow(t, { host });
+  const current = await replayConfirmations(h);
+  assert.equal(h.rt.waitCalls.length, 2);
+  assert.equal(current.recovery.state, 'continued');
+  assertForwardedHandoff(h);
+});
+
+test('交接停稳：等待回执后才到达的预期停止结束事件，不误判成用户取消', async t => {
+  const { source, host, running } = handoffWorkers();
+  host.onCreate = async () => {
+    await h.rt.call('hooks.compactionRunFinished', { sessionId: source, runId: 'compress-1', status: 'cancelled', isCompaction: true });
+  };
+  const h = await retainedWindow(t, { host });
+  await h.rt.call('hooks.boot', { sessionId: source, runId: 'compress-1', scope: 'main' });
+  running.add(source);
+  await replayConfirmations(h);
+  assertForwardedHandoff(h);
+});
+
+test('交接停稳：停止后迟到的工具结束回调消除写入中状态，确认空闲才能继续', async t => {
+  const { host } = handoffWorkers();
+  const wait = host.waitForRun;
+  const task = { sessionId: 'child', runId: 'writer', scope: 'subagent' };
+  host.waitForRun = async id => {
+    if (id === 'child') {
+      await finish(h.rt, id, task.runId, 'cancelled');
+      await h.rt.call('hooks.compactionToolFinished', { ...task, callId: 'writing', toolName: 'editFile', status: 'success' });
+    }
+    return wait(id);
+  };
+  const h = await retainedWindow(t, { host });
+  await h.rt.call('hooks.boot', task);
+  await h.rt.call('hooks.compactionToolStarted', { ...task, callId: 'writing', toolName: 'editFile' });
+  await replayConfirmations(h);
+  assertForwardedHandoff(h);
+});
+
+test('交接停稳：原子任务的写入工具未结束，宿主回空闲也不能交接', async t => {
+  const { host, running } = handoffWorkers();
+  running.delete('child');
+  const h = await retainedWindow(t, { host });
+  const task = { sessionId: 'child', runId: 'writer', scope: 'subagent' };
+  await h.rt.call('hooks.boot', task);
+  await h.rt.call('hooks.compactionToolStarted', { ...task, callId: 'writing', toolName: 'editFile' });
+  await finish(h.rt, task.sessionId, task.runId, 'cancelled');
+  await replayConfirmations(h);
+  assert.deepEqual(h.rt.sessionCreates, []);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+test('交接停稳：创建期间旧子任务重启，不向新旧会话发消息', async t => {
+  const { host, running } = handoffWorkers();
+  host.onCreate = () => { running.add('child'); };
+  const h = await retainedWindow(t, { host });
+  await replayConfirmations(h);
+  assert.equal(h.rt.sessionCreates.length, 1);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+  assert.equal(h.rt.stopCalls.filter(c => c.sessionId === 'child').length, 1);
+});
+
+test('交接停稳：最后读取交接时旧子代理开启新一轮，已经空闲的快照不得用于发送', async t => {
+  const { host } = handoffWorkers();
+  let created = false;
+  let restarted = false;
+  host.onCreate = () => { created = true; };
+  host.listMessages = (params, history) => {
+    if (created && params.sessionId === 'handoff-main' && !restarted) {
+      restarted = true;
+      void h.rt.call('hooks.boot', { sessionId: 'child', runId: 'new-writer', scope: 'subagent' });
+    }
+    return messagePage(params, history);
+  };
+  const h = await retainedWindow(t, { host });
+  await replayConfirmations(h);
+  assert.equal(restarted, true);
+  assert.equal(h.rt.sessionCreates.length, 1);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+for (const [boundary, parentId, scope, allowed] of [
+  ['最后读取交接', 'handoff-main', 'subagent', false],
+  ['最后核实空闲', 'child', 'subagent', false],
+  ['最后核实空闲', 'other-main', 'subagent', false],
+  ['最后核实空闲', null, 'subagent', false],
+  ['最后核实空闲', null, 'main', true],
+]) {
+  test(`交接停稳：${boundary}时 ${parentId || '未提供父关系'} 新增 ${scope}，无法确认子代理归属时不代发`, async t => {
+    const { host, running } = handoffWorkers();
+    let created = false;
+    let started = false;
+    host.onCreate = () => { created = true; };
+    const start = () => {
+      if (!created || started) return;
+      started = true;
+      host.extraSessions.push({ id: 'late-worker', parentId });
+      running.add('late-worker');
+      void h.rt.call('hooks.boot', { sessionId: 'late-worker', parentSessionId: parentId, runId: 'late-writer', scope });
+    };
+    if (boundary === '最后读取交接') {
+      host.listMessages = (params, history) => {
+        if (params.sessionId === 'handoff-main') start();
+        return messagePage(params, history);
+      };
+    } else {
+      const get = host.getRunState;
+      host.getRunState = id => {
+        const result = get(id);
+        if (id === 'handoff-main') start();
+        return result;
+      };
+    }
+    const h = await retainedWindow(t, { host });
+    await replayConfirmations(h);
+    assert.equal(started, true);
+    assert.equal(h.rt.sessionCreates.length, 1);
+    assert.equal(running.has('late-worker'), true);
+    assert.ok(!h.rt.stopCalls.some(c => c.sessionId === 'late-worker'));
+    if (allowed) assertForwardedHandoff(h);
+    else assert.deepEqual(h.rt.chatMessages, [h.command]);
+  });
+}
+
+for (const options of [{ compacted: true }, { retained: 46, content: '本轮完成。' }]) {
+  test(`交接停稳：${options.compacted ? '仅保留 45 条' : '无交接'}，原会话继续不停止子任务`, async t => {
+    const { host } = handoffWorkers();
+    const h = await retainedWindow(t, { host, ...options });
+    await replayConfirmations(h);
+    assert.deepEqual(h.rt.stopCalls, []);
+    assert.deepEqual(h.rt.sessionCreates, []);
+    assert.deepEqual(h.rt.chatMessages, [h.command, { sessionId: h.sessionId, text: '继续' }]);
+  });
+}
+
+test('交接新会话：压缩前 90 条，压缩后仅 45 条，已压缩交接、摘要、工具结果不计数，原会话继续一次', async t => {
+  const h = await retainedWindow(t, { compacted: true });
+  await replayConfirmations(h);
+  assert.ok(h.rt.summaryReads.slice(h.initialReads).some(read => read.sessionId === h.sessionId && read.after == null), '必须在压缩确认后读取保留的历史');
+  assert.deepEqual(h.rt.sessionCreates, []);
+  assert.deepEqual(h.rt.chatMessages, [h.command, { sessionId: h.sessionId, text: '继续' }]);
+});
+
+test('交接新会话：45 条历史加未压缩的本轮交接恰好 46 条，只开自动压缩就向同模型新会话发完整正文', async t => {
+  const h = await retainedWindow(t);
+  assert.ok(handoffText.length < 32000 && Buffer.byteLength(handoffText) > 32000);
+  const current = await replayConfirmations(h);
+  assertForwardedHandoff(h);
+  assert.equal(current.recovery.state, 'continued');
+});
+
+test('交接新会话：强停前已核实的交接后来被压缩，分页回查仍有 46 条，摘要补确认与迟到回调不双发', async t => {
+  const h = await retainedWindow(t, { retained: 46, compacted: true, paged: true, stop: true });
+  const current = await handoffState(h, FIRST_SUMMARY_CHECK, 'continued');
+  assert.ok(current.lastConfirmedAt);
+  assertForwardedHandoff(h);
+  assert.ok(h.rt.summaryReads.slice(h.initialReads).some(read => Number.isFinite(read.before)), '最新 200 条不足以证明超过 45 条，须翻到更早的历史');
+  await replayConfirmations(h);
+  assertForwardedHandoff(h);
+});
+
+for (const content of ['任务已完成。', '【聚流待续】\n   ', '示例：\n【聚流待续】\n不是交接']) {
+  test(`交接新会话：${JSON.stringify(content)} 不构成可信交接，不能用旧任务或新摘要冒充`, async t => {
+    const h = await retainedWindow(t, { retained: 46, content });
+    await replayConfirmations(h);
+    assert.deepEqual(h.rt.sessionCreates, []);
+    assert.deepEqual(h.rt.chatMessages, [h.command, { sessionId: h.sessionId, text: '继续' }]);
+  });
+}
+
+test('交接新会话：已在暂停时核实的记录不再出现在压缩后消息页，也保留完整交接', async t => {
+  const h = await retainedWindow(t, { retained: 46, stop: true });
+  h.messages.splice(h.messages.findIndex(m => m.id === 'current'), 1);
+  await replayConfirmations(h);
+  assertForwardedHandoff(h);
+});
+
+test('交接新会话：32000 字符边界保留首行、换行与末尾，不按字节截断', async t => {
+  const content = '【聚流待续】\r\n正文\r\n'.padEnd(31999, '续') + '末';
+  const h = await retainedWindow(t, { content });
+  await replayConfirmations(h);
+  assert.equal(h.rt.sessionCreates.length, 1);
+  assert.deepEqual(h.rt.chatMessages, [h.command, { sessionId: targetSession.id, text: content }]);
+});
+
+test('交接新会话：保留的助手工具调用计一条，工具结果、错误、标记和重复 ID 不计数', async t => {
+  const h = await retainedWindow(t, { retained: 44 });
+  const first = h.messages.find(m => m.role === 'assistant' && !m.isCompacted);
+  first.toolCalls = [{ id: 'a' }, { id: 'b' }];
+  const records = [{ ...first }, { id: 'error', isError: true }, { id: 'flag', isCompactionMarker: true }, { id: 'tool', toolName: 'lookup' }];
+  h.messages.splice(h.messages.indexOf(first), 0, ...records.map(row => ({ role: 'assistant', timestamp: first.timestamp, ...row })));
+  await replayConfirmations(h);
+  assert.deepEqual(h.rt.sessionCreates, []);
+  assert.deepEqual(h.rt.chatMessages, [h.command, { sessionId: h.sessionId, text: '继续' }]);
+});
+
+test('交接新会话：分页游标不向前时停止，不猜测剩余条数', async t => {
+  const h = await retainedWindow(t, { paged: true, host: { listMessages(params, history) {
+    return messagePage({ ...params, before: undefined }, history);
+  } } });
+  const current = await replayConfirmations(h);
+  assert.equal(current.recovery.state, 'unconfirmed');
+  assert.equal(h.rt.summaryReads.filter(read => read.before != null).length, 1);
+  assert.deepEqual(h.rt.sessionCreates, []);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+test('交接新会话：同毫秒的助手消息横跨两页，重叠部分按 ID 去重后仍有 46 条', async t => {
+  const h = await retainedWindow(t, { paged: true });
+  const boundary = h.messages.at(-200);
+  for (const row of h.messages.slice(-204, -200)) row.timestamp = boundary.timestamp;
+  const index = h.messages.findIndex(m => m.role === 'assistant' && !m.isCompacted);
+  const [retained] = h.messages.splice(index, 1);
+  retained.timestamp = boundary.timestamp;
+  h.messages.splice(-200, 0, retained);
+  await replayConfirmations(h);
+  assertForwardedHandoff(h);
+});
+
+test('交接新会话：45 条分页途中用户插话，原会话也不代发', async t => {
+  let inserted = false;
+  const h = await retainedWindow(t, { compacted: true, paged: true, host: { listMessages(params, messages) {
+    const page = messagePage(params, messages);
+    if (params.before != null && !inserted) {
+      inserted = true;
+      messages.push({ id: 'user', role: 'user', timestamp: CLOCK_START + 5, content: '等一下。' });
+    }
+    return page;
+  } } });
+  await replayConfirmations(h);
+  assert.equal(inserted, true);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+  assert.deepEqual(h.rt.sessionCreates, []);
+});
+
+test('交接新会话：已知真实压缩轮时，其他轮次的确认不能消费本次登记', async t => {
+  const h = await retainedWindow(t);
+  const { rt, port, sessionId } = h;
+  const summaryRows = h.messages.splice(-2);
+  await rt.call('hooks.boot', { sessionId, runId: 'compress-1', scope: 'main' });
+  await observe(port, sessionId, turnHistory(1), { instructions: '上下文压缩引擎' });
+  await rt.call('hooks.compactionConfirmed', { sessionId, runId: 'old-compress', compacted: true });
+  assert.ok(rt.savedCompaction().sessions[sessionId].pendingCompaction);
+  assert.deepEqual(rt.chatMessages, [h.command]);
+  assert.deepEqual(rt.sessionCreates, []);
+  h.messages.push(...summaryRows);
+  await replayConfirmations(h);
+  assertForwardedHandoff(h);
+});
+
+test('交接新会话：创建期间取消压缩，迟到创建回执不得发送消息', async t => {
+  const h = await retainedWindow(t, { host: { onCreate: () => h.rt.call('hooks.compactionRunFinished', {
+    sessionId: h.sessionId, runId: 'compress-1', status: 'cancelled', isCompaction: true,
+  }) } });
+  await h.rt.call('hooks.boot', { sessionId: h.sessionId, runId: 'compress-1', scope: 'main' });
+  const current = await replayConfirmations(h);
+  assert.equal(h.rt.sessionCreates.length, 1);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+  assert.notEqual(current.recovery?.state, 'resuming');
+});
+
+test('交接新会话：创建期间原会话换模型，未向任何会话发交接', async t => {
+  const sourceSession = { id: 'handoff-main', ...hostRoute };
+  const h = await retainedWindow(t, { host: { sourceSession, onCreate() { sourceSession.model = 'other-model'; } } });
+  await replayConfirmations(h);
+  assert.equal(h.rt.sessionCreates.length, 1);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+test('交接新会话：新会话已收到用户输入，不再代发', async t => {
+  const h = await retainedWindow(t, { host: { targetMessages: [{ role: 'user', timestamp: CLOCK_START + 5, content: '我有新的目标。' }] } });
+  await replayConfirmations(h);
+  assert.equal(h.rt.sessionCreates.length, 1);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+test('交接新会话：用户在摘要后自行发送压缩命令，不能当作宿主标记', async t => {
+  const h = await retainedWindow(t);
+  h.messages.push({ id: 'user', role: 'user', timestamp: h.startedAt + 3, content: '/compress', isCompactionMarker: false });
+  await replayConfirmations(h);
+  assert.deepEqual(h.rt.sessionCreates, []);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+test('交接新会话：本轮两份不同的待续记录不能任选一份，仍在原会话继续', async t => {
+  const h = await retainedWindow(t);
+  h.messages.splice(-2, 0, { id: 'duplicate', role: 'assistant', content: '【聚流待续】\n另一份交接', timestamp: h.startedAt });
+  await replayConfirmations(h);
+  assert.deepEqual(h.rt.sessionCreates, []);
+  assert.deepEqual(h.rt.chatMessages, [h.command, { sessionId: h.sessionId, text: '继续' }]);
+});
+
+test('交接新会话：已开始创建时用户插话，不再发消息', async t => {
+  const h = await retainedWindow(t, { host: { onCreate(messages) {
+    messages.push({ id: 'interrupt', role: 'user', timestamp: CLOCK_START + 5, content: '改为暂停。' });
+  } } });
+  const current = await replayConfirmations(h);
+  assert.equal(current.recovery.state, 'unconfirmed');
+  assert.equal(h.rt.sessionCreates.length, 1);
+  assert.deepEqual(h.rt.chatMessages, [h.command]);
+});
+
+for (const field of ['model', 'providerId']) {
+  test(`交接新会话：原会话缺少 ${field}，不创建、不猜测`, async t => {
+    const h = await retainedWindow(t, { host: { sourceSession: { id: 'handoff-main', ...hostRoute, [field]: undefined } } });
+    const current = await replayConfirmations(h);
+    assert.equal(current.recovery.state, 'failed');
+    assert.deepEqual(h.rt.sessionCreates, []);
+    assert.deepEqual(h.rt.chatMessages, [h.command]);
+  });
+}
+
+test('交接新会话：超出 32000 字符不截断、不拆分、不创建空会话', async t => {
+  const h = await retainedWindow(t, { content: '【聚流待续】\n' + '续'.repeat(32001) });
+  await replayConfirmations(h);
+  assert.equal(h.rt.sessionCreates.length, 0);
+  assert.equal(h.rt.chatMessages.length, 1);
+});
+
+for (const [name, host] of [
+  ['创建失败', { createSessionError: true }],
+  ['供应商变成聚流内部连接 ID', { nextSession: { ...targetSession, providerId: 'codex' } }],
+  ['模型不匹配', { nextSession: { ...targetSession, model: 'other-model' } }],
+  ['返回的是原会话', { nextSession: { ...targetSession, id: 'handoff-main' } }],
+  ['新会话拒收', { rejectSessionId: targetSession.id }],
+]) {
+  test(`交接新会话：${name}，不重复创建、不向原会话补发`, async t => {
+    const h = await retainedWindow(t, { host });
+    const current = await replayConfirmations(h);
+    assert.equal(h.rt.sessionCreates.length, 1);
+    if (host.rejectSessionId) assertForwardedHandoff(h);
+    else assert.deepEqual(h.rt.chatMessages, [h.command]);
+    assert.equal(current.recovery.state, 'failed');
+  });
+}
+
+test('交接新会话：压缩失败且无新摘要，不能凭压缩前的高计数和交接提前创建', async t => {
+  const h = await retainedWindow(t);
+  const { rt, sessionId, messages } = h;
+  messages.splice(-2);
+  await rt.call('hooks.compactionConfirmed', { sessionId, runId: 'compress-1', compacted: false });
+  const current = await handoffState(h, FIRST_SUMMARY_CHECK + NEXT_SUMMARY_CHECK);
+  assert.equal(current.lastConfirmedAt, null);
+  assert.deepEqual(rt.sessionCreates, []);
+  assert.deepEqual(rt.chatMessages, [h.command]);
+});
+
+for (const interrupt of ['用户插话', '用户取消压缩']) {
+  test(`交接新会话：${interrupt}后即使有 46 条和迟到的成功确认，也不创建或代发`, async t => {
+    const h = await retainedWindow(t);
+    const { rt, sessionId, messages, startedAt } = h;
+    if (interrupt === '用户插话') {
+      messages.push({ id: 'new-user', role: 'user', timestamp: startedAt + 3, content: '先停下，需求变了。' });
+    } else {
+      await rt.call('hooks.boot', { sessionId, runId: 'compress-1', scope: 'main' });
+      await rt.call('hooks.compactionRunFinished', { sessionId, runId: 'compress-1', status: 'cancelled', isCompaction: true });
+    }
+    await replayConfirmations(h);
+    assert.deepEqual(rt.sessionCreates, []);
+    assert.deepEqual(rt.chatMessages, [h.command]);
+  });
+}
 
 test('交接隔离：84 条无预警，85 条追加即将压缩提示，仍可调用工具', async t => {
   const { rt, sessionId, runId, send } = await setupHandoff(t);

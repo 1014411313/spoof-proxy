@@ -409,7 +409,9 @@ test('自动压缩共享触发值按助手消息显示、保存并保留旧配�
     const saved = context.collect();
     assert.equal(saved.nativeCompactInterval,value);
     assert.deepEqual(saved.providers.map(p => p.autoCompact),[false,true]);
-    assert.deepEqual([saved.nativeCompactBackground,saved.assistantTurnLimit,saved.assistantKeepTail],[false,94,28]);
+    assert.equal(saved.nativeCompactBackground,false);
+    assert.equal(Object.hasOwn(saved,'assistantTurnLimit'),false);
+    assert.equal(Object.hasOwn(saved,'assistantKeepTail'),false);
     slider.value='50';context.syncSettingsControls();
     context.fillService();
     assert.equal(Number(slider.value),value);

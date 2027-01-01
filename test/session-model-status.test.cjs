@@ -74,9 +74,9 @@ test('模型状态按 session 隔离、同会话更新，未识别会话返回 n
     defaultProviderId: 'a',
     providers: [
       { id: 'a', upstream: `http://127.0.0.1:${upstream.address().port}`, apiType: 'chat', compactEnabled: false, proxyCompact: true,
-        nativeCompact: true, continueInNewSession: false, apiKeys: [{ id: 'ka', value: 'secret-a' }] },
+        nativeCompact: true, apiKeys: [{ id: 'ka', value: 'secret-a' }] },
       { id: 'b', upstream: `http://127.0.0.1:${upstream.address().port}`, apiType: 'chat', compactEnabled: true, proxyCompact: false,
-        nativeCompact: false, continueInNewSession: true, apiKeys: [{ id: 'kb', value: 'secret-b' }] },
+        nativeCompact: false, apiKeys: [{ id: 'kb', value: 'secret-b' }] },
     ],
   });
   t.after(async () => { rt.stop(); await new Promise((resolve) => upstream.close(resolve)); });
@@ -87,12 +87,10 @@ test('模型状态按 session 隔离、同会话更新，未识别会话返回 n
   const firstState = await rt.call('ui.getState', { sessionId: 'session-a' });
   const secondState = await rt.call('ui.getState', { sessionId: 'session-b' });
   assert.deepEqual(firstState.sessionModel, {
-    providerId: 'a', modelId: 'model-one', nativeCompact: true,
-    continueInNewSession: false, proxyCompact: true,
+    providerId: 'a', modelId: 'model-one', nativeCompact: true, proxyCompact: false,
   });
   assert.deepEqual(secondState.sessionModel, {
-    providerId: 'b', modelId: 'model-two', nativeCompact: false,
-    continueInNewSession: true, proxyCompact: false,
+    providerId: 'b', modelId: 'model-two', nativeCompact: false, proxyCompact: false,
   });
   assert.equal(firstState.config.providers.find((provider) => provider.id === 'a').apiKeys[0].value, 'secret-a');
   assert.equal(secondState.config.providers.find((provider) => provider.id === 'b').apiKeys[0].value, 'secret-b');
@@ -102,8 +100,7 @@ test('模型状态按 session 隔离、同会话更新，未识别会话返回 n
   assert.equal(await post(port, 'a', 'session-a', 'model-three'), 200);
   const updatedState = await rt.call('ui.getState', { sessionId: 'session-a' });
   assert.deepEqual(updatedState.sessionModel, {
-    providerId: 'a', modelId: 'model-three', nativeCompact: true,
-    continueInNewSession: false, proxyCompact: true,
+    providerId: 'a', modelId: 'model-three', nativeCompact: true, proxyCompact: false,
   });
   const saved = JSON.parse(rt.files.get('data://runtime-compaction.json'));
   assert.equal(saved.sessions['session-a'].modelId, 'model-three');

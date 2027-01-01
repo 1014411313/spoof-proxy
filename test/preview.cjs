@@ -31,32 +31,30 @@ function installPreview(providerApi, createPlan) {
   const provider = (id, name, upstream, extra = {}) => ({
     id, name, upstream, apiType: 'auto', apiKeys: [{ id: 'key-1', value: 'example-only-not-a-credential' }],
     profile: 'codex', tokenMode: 'bearer', extraHeaders: {}, stripStainless: true, rewriteBody: false,
-    autoCompact: false, continueInNewSession: false, proxyCompact: false, compactEnabled: false,
+    autoCompact: false,
     modelFeatures: {}, proxy: '', ...extra,
   });
   let config = {
     port: 8788, host: '127.0.0.1', autoStart: false, authEnabled: false, authMode: 'bearer',
     authToken: '', authUser: 'muse', authPass: '', authHeader: 'x-api-key', providerApiKey: '',
-    defaultProviderId: 'default', compactEnabled: false, nativeCompactInterval: 90,
-    compactMaxTurns: 85, compactKeepTail: 70, compactHandoff: '', toolOutputTrim: true,
-    toolOutputTrimChars: 6000, toolOutputKeepRecent: 15, contextHint: true, contextHintInterval: 10,
+    defaultProviderId: 'default', nativeCompactInterval: 90, nativeCompactBackground: true,
     removeHeaders: ['host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding'],
     providers: [
       provider('default', '示例供应商', 'https://gateway.example/v1', {
         apiKeys: [{ id: 'key-1', value: 'example-only-key-one' }, { id: 'key-2', value: 'example-only-key-two' }],
-        autoCompact: true, proxyCompact: true,
+        autoCompact: true,
       }),
-      provider('backup', '备用示例', 'https://backup.example/v1', { apiType: 'responses', continueInNewSession: true }),
+      provider('backup', '备用示例', 'https://backup.example/v1', { apiType: 'responses' }),
     ],
   };
   let running = true, manuallyStopped = false, overlayOpen = false;
   let overlaySize = { width: 48, height: 48 }, overlayVisibility = 'foreground';
   let stats = {
     startedAt: '2026-12-01T08:00:00Z', requests: 183, forwarded: 179, clientErrors: 0, inFlight: 0,
-    upstreamErrors: 4, compacted: 61, trimmed: 14, lastStatus: 200, lastUpstreamStatus: 200,
+    upstreamErrors: 4, compacted: 0, trimmed: 0, lastStatus: 200, lastUpstreamStatus: 200,
     lastError: { message: '示例：上游响应 HTTP 429' },
     recent: [
-      { ts: '2026-12-01T08:12:08Z', method: 'POST', url: '/p/default/v1/responses', providerId: 'default', compacted: '128->71', trimmed: true, upstreamStatus: 200, ms: 9212 },
+      { ts: '2026-12-01T08:12:08Z', method: 'POST', url: '/p/default/v1/responses', providerId: 'default', upstreamStatus: 200, ms: 9212 },
       { ts: '2026-12-01T08:11:42Z', method: 'POST', url: '/p/backup/v1/chat/completions', providerId: 'backup', upstreamStatus: 429, error: '示例：供应商限流', ms: 481 },
       { ts: '2026-12-01T08:11:02Z', method: 'POST', url: '/p/default/v1/chat/completions', providerId: 'default', upstreamStatus: 200, ms: 1430 },
     ],
@@ -93,8 +91,7 @@ function installPreview(providerApi, createPlan) {
     const publicConfig = providerApi.redactConfig(config);
     const p = publicConfig.providers.find(item => item.id === config.defaultProviderId);
     const model = demo && p ? {
-      providerId: p.id, modelId: models[0], nativeCompact: p.autoCompact,
-      continueInNewSession: p.continueInNewSession, proxyCompact: p.proxyCompact,
+      providerId: p.id, modelId: models[0], nativeCompact: p.autoCompact, proxyCompact: false,
     } : null;
     const rounds = model ? 7 : 0, assistantCount = model ? demo.assistantCount : null;
     const thresholdReached = assistantCount !== null && assistantCount >= config.nativeCompactInterval;
@@ -157,16 +154,13 @@ function installPreview(providerApi, createPlan) {
     }
     if (args.providers !== undefined) next.providers = providerApi.normalizeProviders(args.providers, config.providers, profileIds);
     for (const [key, min, max] of [
-      ['port', 1, 65535], ['nativeCompactInterval', 1, 1000], ['compactMaxTurns', 11, 99],
-      ['compactKeepTail', 6, 98], ['toolOutputTrimChars', 2000, 60000],
-      ['toolOutputKeepRecent', 0, 40], ['contextHintInterval', 3, 100],
+      ['port', 1, 65535], ['nativeCompactInterval', 1, 1000],
     ]) {
       const value = key === 'nativeCompactInterval' ? next[key] : Number(next[key]);
       if (!Number.isInteger(value) || value < min || value > max) throw Error(key + ' 超出允许范围');
       next[key] = value;
     }
-    if (next.compactKeepTail >= next.compactMaxTurns) throw Error('保留条数必须小于触发条数');
-    for (const key of ['autoStart', 'authEnabled', 'compactEnabled', 'toolOutputTrim', 'contextHint']) {
+    for (const key of ['autoStart', 'authEnabled', 'nativeCompactBackground']) {
       if (typeof next[key] !== 'boolean') throw Error(key + ' 必须为布尔值');
     }
     for (const key of ['host', 'authToken', 'authUser', 'authPass', 'authHeader', 'providerApiKey']) {
@@ -175,7 +169,6 @@ function installPreview(providerApi, createPlan) {
     if (!next.host || !['bearer', 'basic', 'header'].includes(next.authMode)) throw Error('监听地址或鉴权方式无效');
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(next.authHeader)) throw Error('鉴权头名称无效');
     if (next.authEnabled && !(next.authMode === 'basic' ? next.authUser && next.authPass : next.authToken)) throw Error('启用鉴权需要填写凭据');
-    if (typeof next.compactHandoff !== 'string' || next.compactHandoff.length > 8192) throw Error('重要事实最多 8192 字符');
     if (!next.providers.length) next.defaultProviderId = '';
     else if (!next.providers.some(p => p.id === next.defaultProviderId)) throw Error('默认供应商不存在');
     if (next.autoStart && !config.autoStart) manuallyStopped = false;

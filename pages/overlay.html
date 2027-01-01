@@ -590,6 +590,16 @@ aicode.overlay.onMessage(message=>{
   }
   if(message.type==='appState'){void applyDragRegion();return;}if(expanded)return;if(message.type==='click'){expand();return;}if(message.type==='dragStart'){press={at:Date.now(),x:Number(message.x)||0,y:Number(message.y)||0};return;}if(message.type==='dragEnd'){const started=press;press=null;if(started&&Date.now()-started.at<600&&Math.abs((Number(message.x)||0)-started.x)+Math.abs((Number(message.y)||0)-started.y)<8)expand();}});
 async function getSessionState(sessionId){if(typeof aicode.invoke!=='function')throw new Error('页面桥不支持 ui.getState');const result=await aicode.invoke('ui.getState',{sessionId});if(!result||result.compaction?.sessionId!==sessionId||(result.sessionId&&result.sessionId!==sessionId))throw new Error('未取得同会话状态');return result;}
+function compactionOlder(previous,incoming){
+  if(!previous||!incoming||previous.sessionId!==incoming.sessionId)return false;
+  const before=previous.snapshot,next=incoming.snapshot;
+  const valid=snapshot=>typeof snapshot?.instanceId==='string'&&snapshot.instanceId.length>0&&Number.isSafeInteger(snapshot.sequence)&&snapshot.sequence>0;
+  if(valid(before)&&valid(next)){
+    if(before.instanceId!==next.instanceId)return false;
+    if(before.sequence>next.sequence)return true;
+  }
+  return previous.recovery?.at>incoming.recovery?.at;
+}
 async function refreshSessionState(){
   if(!activePage||!activeSessionId)return;
   const sessionId=activeSessionId;
@@ -601,7 +611,7 @@ async function refreshSessionState(){
   try{
     const next=await request;
     if(!activePage||activeSessionId!==sessionId||sessionStatePromise!==request||state.compaction!==previous)return;
-    if(previous?.recovery?.at>next.compaction.recovery?.at)return;
+    if(compactionOlder(previous,next.compaction))return;
     state.compaction=next.compaction;
     draw();
   }catch(_){
@@ -631,7 +641,7 @@ async function onProxyStatus(payload){
   }
   const previous=sessionId&&state.compaction?.sessionId===sessionId?state.compaction:null;
   const incoming=payload.compaction?.sessionId===sessionId?payload.compaction:null;
-  const older=previous?.recovery?.at>incoming?.recovery?.at;
+  const older=compactionOlder(previous,incoming);
   state={...state,...payload,sessionId,compaction:older?previous:incoming||previous};
   draw();
   if(activePage){

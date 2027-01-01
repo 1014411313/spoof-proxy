@@ -26,22 +26,17 @@
           "stripStainless": { "type": "boolean" },
           "codexIdentityStrip": { "type": "boolean", "description": "Codex 档位是否剥离非 Codex 入站请求头（白名单外一律不转发）；默认 true" },
           "rewriteBody": { "type": "boolean" },
-          "autoCompact": { "type": "boolean", "description": "此连接的自动压缩总开关。按当前助手消息条数后台压缩，遇到上游轮数上限时尝试恢复。新连接默认关。" },
+          "autoCompact": { "type": "boolean", "description": "此连接的自动压缩总开关，新连接默认关闭。按当前助手消息条数后台压缩，遇到上游轮数上限时尝试恢复。自动压缩后仍保留超过 45 条助手消息且有本轮有效交接时，按宿主提供的父子关系请求停止原主会话和所有可见的子代理任务，宿主确认全部空闲后才新建会话。发送前再次核实仍空闲，只向同一供应商、同一模型的新会话发送完整交接。无法确认停止就不新建，创建后状态有变或无法复核就不发送，均不向原会话补发。宿主会话列表最多返回 200 条，触顶时无法确认完整；聚流不能控制独立终端后台进程。" },
           "assistantTurnGuard": { "type": "boolean", "description": "旧连接兼容字段，已设置 autoCompact 时不生效" },
-          "archiveProvider": { "type": "string", "description": "轮数上限归档模型：auto 自动挑其他可用供应商，空字符串关闭，或指定供应商 ID；压缩请求与归档摘要走这家" },
-          "compactEnabled": { "type": "boolean", "description": "旧版兼容字段，仅存储；不控制运行时历史折叠、工具输出截断或 contextHint" },
-          "proxyCompact": { "type": "boolean", "description": "是否为此供应商启用反代请求历史折叠；新供应商默认关闭，同时受全局 compactEnabled 总开关控制" },
+          "archiveProvider": { "type": "string", "description": "AiCode 压缩摘要请求（含分块）的归档连接。auto 先试原连接和模型，失败或不可用时尝试该连接其他模型，再尝试其他兼容连接的模型；摘要有效即停止。明确拒绝历史回退及普通参数错误不重试。空字符串跟随会话模型且不回退；指定连接只试该连接模型；/p/显式连接固定不自动切换。跨连接会发送摘要材料并可能额外计费" },
           "nativeCompact": { "type": "boolean", "description": "旧连接兼容字段，已设置 autoCompact 时不生效" },
-          "continueInNewSession": { "type": "boolean", "description": "后台在任务结束后自动压缩，确认成功后，在能核实新摘要和相同连接、相同模型时发送摘要到新会话；默认关闭" },
           "modelFeatures": {
             "type": "object",
             "description": "旧版按模型配置，仅为兼容而保留，不控制功能",
             "additionalProperties": {
               "type": "object", "additionalProperties": false,
               "properties": {
-                "nativeCompact": { "type": "boolean" },
-                "continueInNewSession": { "type": "boolean" },
-                "proxyCompact": { "type": "boolean" }
+                "nativeCompact": { "type": "boolean" }
               }
             }
           }
@@ -70,19 +65,8 @@
     "authPass": { "type": "string", "description": "basic 鉴权密码" },
     "authHeader": { "type": "string", "description": "自定义头鉴权的头名称" },
     "providerApiKey": { "type": "string", "description": "供一键复制到 AI 供应商的 API Key" },
-    "compactEnabled": { "type": "boolean", "description": "历史压缩全局保护总开关；关闭时停用反代历史条数折叠、工具输出截断和接续提示注入。供应商 proxyCompact 仅控制指定供应商的反代历史条数折叠，不控制工具输出截断或接续提示注入。" },
     "nativeCompactInterval": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "自动压缩触发值：默认 90 条助手消息。长任务提前 5 条提醒，达到触发值尝试交接，超出 5 条时核实安全后尝试暂停。" },
-    "nativeCompactBackground": { "type": "boolean", "description": "旧版兼容：仅对未设置 autoCompact 的连接生效" },
-    "compactMaxTurns": { "type": "integer", "minimum": 11, "maximum": 99, "description": "历史条数超过该值才压缩" },
-    "compactKeepTail": { "type": "integer", "minimum": 6, "maximum": 98, "description": "压缩后保留的最近条数，须小于触发条数" },
-    "compactHandoff": { "type": "string", "maxLength": 8192, "description": "压缩摘录后附带的重要事实" },
-    "assistantTurnLimit": { "type": "integer", "minimum": 21, "maximum": 99, "description": "旧版兼容字段，不再作为自动压缩触发值" },
-    "assistantKeepTail": { "type": "integer", "minimum": 6, "maximum": 98, "description": "压缩后仍然过长时，归档摘要保留的最近助手消息条数；默认 30" },
-    "contextHint": { "type": "boolean", "description": "转发时追加历史压缩与定期总结规则" },
-    "contextHintInterval": { "type": "integer", "minimum": 3, "maximum": 100, "description": "规则中建议的总结间隔轮数" },
-    "toolOutputTrim": { "type": "boolean", "description": "是否截断较早历史中的超长工具输出与参数" },
-    "toolOutputTrimChars": { "type": "integer", "minimum": 2000, "maximum": 60000, "description": "工具输出超过该字符数才截断" },
-    "toolOutputKeepRecent": { "type": "integer", "minimum": 0, "maximum": 40, "description": "最近多少条历史项目不截断工具输出" }
+    "nativeCompactBackground": { "type": "boolean", "description": "旧版兼容：仅对未设置 autoCompact 的连接生效" }
   },
   "required": []
 }

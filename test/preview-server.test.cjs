@@ -92,7 +92,7 @@ test('临时启动真实预览入口：主页、浮层、桥可读取且生产 H
   assert.equal(bridge.status, 200);
   assert.match(bridge.headers['content-type'], /text\/javascript/);
   const { invoke } = fixture(t, bridge.body);
-  assert.equal((await invoke('ui.getState', {})).config.compactKeepTail, 70);
+  assert.equal((await invoke('ui.getState', {})).config.nativeCompactInterval, 90);
   assert.deepEqual(fs.readFileSync(path.join(pages, 'config.html')), before);
   assert.doesNotMatch(before.toString(), /previewBadge|previewControls|交互预览 · 示例数据/);
   assert.doesNotMatch(fs.readFileSync(path.join(pages, 'overlay.html'), 'utf8'), /previewBadge|previewControls|交互预览 · 示例数据/);
@@ -153,7 +153,7 @@ test('示例状态完整且保护阈值与生产默认一致，事件订阅和 c
   const main = fs.readFileSync(path.join(__dirname, '../dist/main.js'), 'utf8');
   const defaults = main.match(/const DEFAULT_CONFIG = (\{[\s\S]*?\n\});/)[1];
   const productionDefaults = vm.runInNewContext('(' + defaults + ')');
-  for (const field of ['compactEnabled', 'nativeCompactInterval', 'compactMaxTurns', 'compactKeepTail', 'compactHandoff', 'toolOutputTrim', 'toolOutputTrimChars', 'toolOutputKeepRecent', 'contextHint', 'contextHintInterval']) assert.equal(state.config[field], productionDefaults[field], field);
+  for (const field of ['nativeCompactInterval', 'nativeCompactBackground']) assert.equal(state.config[field], productionDefaults[field], field);
   assert.equal(state.config.providers[0].apiKeys[0].value, '****');
   assert.equal(state.compaction.model.modelId, 'example-text-model');
   assert.equal(state.compaction.autoCompact, true);
@@ -185,8 +185,8 @@ test('示例状态完整且保护阈值与生产默认一致，事件订阅和 c
   assert.equal(received.length, count);
   const cleared = await invoke('ui.getState');
   assert.equal(cleared.stats.requests, 0);
-  assert.equal(cleared.stats.compacted, 61);
-  assert.equal(cleared.stats.trimmed, 14);
+  assert.equal(cleared.stats.compacted, 0);
+  assert.equal(cleared.stats.trimmed, 0);
   assert.equal(cleared.stats.lastError, null);
 });
 
@@ -206,9 +206,9 @@ test('保存只返回脱敏配置，保留旧密钥及头，失败原子化，�
   saved = await invoke('ui.saveConfig', saved.config);
   assert.equal(saved.config.providers[0].apiKeys.length, 2);
   const invalid = plain(saved.config);
-  invalid.compactKeepTail = invalid.compactMaxTurns;
-  await assert.rejects(invoke('ui.saveConfig', invalid), /保留条数/);
-  assert.equal((await invoke('ui.getState')).config.compactKeepTail, 70);
+  invalid.nativeCompactInterval = 0;
+  await assert.rejects(invoke('ui.saveConfig', invalid), /nativeCompactInterval/);
+  assert.equal((await invoke('ui.getState')).config.nativeCompactInterval, 90);
   const unknown = plain(saved.config);
   unknown.providers[0].apiKeys.push({ id: 'unknown-key', value: '****' });
   await assert.rejects(invoke('ui.saveConfig', unknown), /脱敏密钥/);

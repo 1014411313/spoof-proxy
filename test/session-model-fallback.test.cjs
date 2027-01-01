@@ -24,7 +24,7 @@ function runtime(upstreamPort, sessions = {}) {
       defaultProviderId: 'a',
       providers: [{
         id: 'a', upstream: `http://127.0.0.1:${upstreamPort}`, apiType: 'chat',
-        nativeCompact: true, continueInNewSession: false, proxyCompact: false,
+        nativeCompact: true, proxyCompact: false,
         apiKeys: [{ id: 'key', value: 'secret' }],
       }],
     })],

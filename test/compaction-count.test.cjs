@@ -58,6 +58,37 @@ function runtime(initialCompaction = null) {
   };
 }
 
+test('状态快照按生成先后递增，不依赖恢复提示或会话切换', { timeout: 15000 }, async t => {
+  const rt = runtime();
+  t.after(() => rt.stop());
+  const states = [];
+  for (const sessionId of ['one', 'one', 'two', 'one']) {
+    states.push((await rt.call('ui.getState', { sessionId })).compaction);
+  }
+  const instanceId = states[0].snapshot?.instanceId;
+  assert.match(instanceId || '', /^[0-9a-f-]{36}$/i);
+  for (let i = 0; i < states.length; i++) {
+    assert.equal(states[i].snapshot.instanceId, instanceId);
+    assert.ok(Number.isSafeInteger(states[i].snapshot.sequence) && states[i].snapshot.sequence > 0);
+    if (i) assert.ok(states[i].snapshot.sequence > states[i - 1].snapshot.sequence);
+    assert.equal(states[i].recovery, null);
+    assert.equal(states[i].assistantCount, null);
+  }
+  assert.doesNotMatch(JSON.stringify(rt.saved()), new RegExp(instanceId));
+});
+
+test('状态快照的运行实例不随压缩账本恢复，不能混淆重启前后的序号', { timeout: 15000 }, async t => {
+  const first = runtime();
+  t.after(() => first.stop());
+  const previous = (await first.call('ui.getState', { sessionId: 'same' })).compaction.snapshot;
+  const next = runtime(first.saved());
+  t.after(() => next.stop());
+  const current = (await next.call('ui.getState', { sessionId: 'same' })).compaction.snapshot;
+  assert.ok(previous && current);
+  assert.notEqual(current.instanceId, previous.instanceId);
+  assert.ok(Number.isSafeInteger(current.sequence) && current.sequence > 0);
+});
+
 test('压缩 run 在发送前登记：finished 先到不多算，确认缺失也不多算', { timeout: 15000 }, async (t) => {
   const rt = runtime({ version: 1, sessions: { s: { rounds: 8 } }, processedRuns: [] });
   t.after(() => rt.stop());

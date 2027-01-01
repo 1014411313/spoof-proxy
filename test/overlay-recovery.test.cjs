@@ -57,15 +57,16 @@ async function overlay(getSession, postTitle) {
   });
   await flush();
   const push = (state, options = {}) => {
-    const { sessionId = 'one', sourceId = sessionId, message = '安全提示', rounds = 3, assistantCount = 5, autoCompact = true, threshold = 10, turnStats, at = Date.now() } = options;
+    const { sessionId = 'one', sourceId = sessionId, message = '安全提示', rounds = 3, assistantCount = 5, autoCompact = true, threshold = 10, turnStats, snapshot: compactionSnapshot, channel = 'overlay', at = Date.now() } = options;
     snapshot = {
       sessionId, running: true, stats: { requests: 120, ...options.stats },
-      compaction: { sessionId: sourceId, rounds, threshold, assistantCount, autoCompact, turnStats,
+      compaction: { sessionId: sourceId, rounds, threshold, assistantCount, autoCompact, turnStats, snapshot: compactionSnapshot,
         thresholdReached: assistantCount !== null && assistantCount >= threshold,
-        model: { providerId: 'a', modelId: 'b', nativeCompact: true, continueInNewSession: true },
+        model: { providerId: 'a', modelId: 'b', nativeCompact: true },
         recovery: state ? { state, message, at } : null },
     };
-    receive({ type: 'state', payload: snapshot });
+    if (channel === 'event') event({ name: 'proxy.status.changed', payload: snapshot });
+    else receive({ type: 'state', payload: snapshot });
   };
   return { ids, sent, actions, push, event, receive, titles, sizes, picker, measure(height){
       ids.titlebar.offsetHeight=44;
@@ -324,7 +325,7 @@ test('展开、跨阈值、重复推送、再次展开均不自动登记或发�
   assert.match(ids.compactionDetail.textContent, /达到压缩阈值/);
   assert.deepEqual(actions, []);
   assert.deepEqual(sent, []);
-  assert.doesNotMatch(script, /evaluateAuto|continueWithSummary|createSession\(|recoverPendingAuto/);
+  assert.doesNotMatch(script, /evaluateAuto|continueWithSummary|createSession\(|recoverPendingAuto|continueInNewSession/);
   await ids.manualCompress.onclick();
   assert.deepEqual(sent, []);
   await ids.manualCompress.onclick();
@@ -356,6 +357,201 @@ test('助手消息独立于成功任务、请求和调用，压缩后未知不�
   assert.equal(ids.compactionState.textContent, '自动压缩已关闭');
   push(null, { assistantCount: null, autoCompact: null });
   assert.equal(ids.compactionState.textContent, '自动压缩待确认');
+});
+
+test('同会话双通道迟到快照不能让助手消息46闪成0或较小值，恢复缺失或相等也保护', async t => {
+  for (const channel of ['overlay', 'event']) for (const recovery of [null, 'pending']) {
+    await t.test(`${channel} · ${recovery || '无恢复状态'}`, async () => {
+      const { ids, push, expand } = await overlay(async id => ({ id, title: '同一会话' }));
+      const latest = { instanceId: 'run-one', sequence: 46 };
+      push(recovery, { assistantCount: 46, snapshot: latest, channel, at: 1000, message: '当前状态' });
+      await expand();
+      const lateChannel = channel === 'overlay' ? 'event' : 'overlay';
+      for (const [sequence, assistantCount] of [[45, 0], [44, 12]]) {
+        push(recovery, { assistantCount, snapshot: { ...latest, sequence }, channel: lateChannel, at: 1000, message: '迟到状态' });
+        assert.equal(ids.roundCount.textContent, '46');
+        assert.equal(ids.sessionTitle.textContent, '同一会话');
+        assert.equal(ids.shell.hidden, false);
+        assert.equal(ids.recoveryMessage.textContent, recovery ? '当前状态' : '');
+      }
+      push(recovery, { assistantCount: 47, snapshot: { ...latest, sequence: 47 }, channel: lateChannel, at: 1000 });
+      assert.equal(ids.roundCount.textContent, '47');
+    });
+  }
+});
+
+test('同实例旧快照不能借恢复状态较新或缺失覆盖计数与当前恢复提示', async () => {
+  for (const [currentRecovery, lateRecovery, lateAt] of [
+    ['pending', null, 1000], [null, 'pending', 2000], ['pending', 'failed', 2000],
+  ]) {
+    const { ids, push, expand } = await overlay();
+    push(currentRecovery, { assistantCount: 46, snapshot: { instanceId: 'run-one', sequence: 46 }, at: 1000, message: '当前状态' });
+    await expand();
+    push(lateRecovery, { assistantCount: 0, snapshot: { instanceId: 'run-one', sequence: 45 }, at: lateAt, message: '迟到状态' });
+    assert.equal(ids.roundCount.textContent, '46');
+    assert.equal(ids.compactionState.dataset.state, currentRecovery || 'idle');
+    assert.equal(ids.recoveryMessage.textContent, currentRecovery ? '当前状态' : '');
+  }
+});
+
+test('单次读取的较旧同实例快照不能覆盖当前计数，恢复缺失或相等也保护', async t => {
+  for (const recovery of [null, 'pending']) {
+    await t.test(recovery || '无恢复状态', async () => {
+      const { ids, push, expand, onRead } = await overlay();
+      let resolve;
+      onRead(() => new Promise(done => { resolve = done; }));
+      push(recovery, { assistantCount: 46, snapshot: { instanceId: 'run-one', sequence: 46 }, at: 1000 });
+      await expand();
+      resolve({ sessionId: 'one', compaction: {
+        sessionId: 'one', assistantCount: 0, snapshot: { instanceId: 'run-one', sequence: 45 },
+        recovery: recovery ? { state: recovery, at: 1000 } : null,
+      } });
+      await flush();
+      assert.equal(ids.roundCount.textContent, '46');
+      assert.equal(ids.compactionState.dataset.state, recovery || 'idle');
+    });
+  }
+});
+
+test('快照顺序保护不放宽单次读取的对象、请求及会话身份保护', async () => {
+  const { ids, push, expand, onRead } = await overlay();
+  const requests = [];
+  onRead(sessionId => new Promise(resolve => { requests.push({ sessionId, resolve }); }));
+  push(null, { assistantCount: 45, snapshot: { instanceId: 'run-one', sequence: 45 } });
+  await expand();
+  push(null, { assistantCount: 46, snapshot: { instanceId: 'run-one', sequence: 46 }, channel: 'event' });
+  requests[0].resolve({ compaction: { sessionId: 'one', assistantCount: 0, snapshot: { instanceId: 'run-one', sequence: 100 } } });
+  await flush();
+  assert.equal(ids.roundCount.textContent, '46');
+  await ids.collapse.onclick();
+  await expand();
+  push(null, { sessionId: 'two', assistantCount: 7, snapshot: { instanceId: 'run-one', sequence: 101 } });
+  await ids.collapse.onclick();
+  await expand();
+  push(null, { sessionId: 'one', assistantCount: 47, snapshot: { instanceId: 'run-one', sequence: 102 } });
+  await ids.collapse.onclick();
+  await expand();
+  requests[1].resolve({ compaction: { sessionId: 'one', assistantCount: 0, snapshot: { instanceId: 'run-one', sequence: 104 } } });
+  requests[2].resolve({ compaction: { sessionId: 'two', assistantCount: 0, snapshot: { instanceId: 'run-one', sequence: 105 } } });
+  await flush();
+  assert.deepEqual(requests.map(request => request.sessionId), ['one', 'one', 'two', 'one']);
+  assert.equal(ids.roundCount.textContent, '47');
+  requests[3].resolve({ compaction: { sessionId: 'one', assistantCount: 48, snapshot: { instanceId: 'run-one', sequence: 106 } } });
+  await flush();
+  assert.equal(ids.roundCount.textContent, '48');
+});
+
+test('更高序号的合法压缩后0或较小值仍显示，双通道和单次读取均不按数字拒绝', async () => {
+  for (const channel of ['overlay', 'event', 'read']) {
+    for (const recovery of [null, 'pending']) for (const assistantCount of [0, 3]) {
+      const { ids, push, expand, onRead } = await overlay();
+      push(recovery, { assistantCount: 45, snapshot: { instanceId: 'run-one', sequence: 45 }, at: 1000 });
+      const compaction = {
+        sessionId: 'one', assistantCount, snapshot: { instanceId: 'run-one', sequence: 46 },
+        recovery: recovery ? { state: recovery, at: 1000 } : null,
+      };
+      if (channel === 'read') {
+        onRead(() => ({ sessionId: 'one', compaction }));
+        await expand();
+      } else {
+        await expand();
+        push(recovery, { assistantCount, snapshot: compaction.snapshot, channel, at: 1000 });
+      }
+      assert.equal(ids.roundCount.textContent, String(assistantCount));
+      assert.equal(ids.shell.hidden, false);
+    }
+  }
+});
+
+test('切换会话时不沿用前一会话的序号或恢复时间，切回后仍可接受新计数', async () => {
+  const { ids, push, expand } = await overlay();
+  push('pending', { assistantCount: 46, snapshot: { instanceId: 'run-one', sequence: 100 }, at: 2000 });
+  await expand();
+  push('failed', { sessionId: 'two', assistantCount: 0, snapshot: { instanceId: 'run-one', sequence: 1 }, at: 1000 });
+  assert.equal(ids.roundCount.textContent, '0');
+  assert.equal(ids.compactionState.dataset.state, 'failed');
+  push(null, { assistantCount: 7, snapshot: { instanceId: 'run-one', sequence: 2 } });
+  assert.equal(ids.roundCount.textContent, '7');
+  assert.equal(ids.recovery.hidden, true);
+});
+
+test('会话选择回包保留快照，切入后同会话迟到推送不能覆盖所选计数', async () => {
+  const { ids, push, expand, receive, picker } = await overlay();
+  push('pending', { assistantCount: 46, snapshot: { instanceId: 'run-one', sequence: 100 }, at: 2000 });
+  await expand();
+  ids.sessionTrigger.onclick();await flush();
+  receive({ ...picker[0], ok: true, threshold: 90, sessions: choices });
+  ids.sessionList.children.filter(row => row.className === 'session-row')[1].onclick();await flush();
+  receive({ ...picker[1], ok: true, compaction: {
+    sessionId: 'two', assistantCount: 13, threshold: 90, snapshot: { instanceId: 'run-one', sequence: 3 },
+  } });
+  assert.equal(ids.roundCount.textContent, '13');
+  assert.equal(ids.sessionTitle.textContent, '样式检查');
+  push(null, { sessionId: 'two', assistantCount: 0, snapshot: { instanceId: 'run-one', sequence: 2 } });
+  assert.equal(ids.roundCount.textContent, '13');
+  push(null, { sessionId: 'two', assistantCount: 14, snapshot: { instanceId: 'run-one', sequence: 4 } });
+  push(null, { sessionId: 'two', assistantCount: 0, snapshot: { instanceId: 'run-one', sequence: 3 } });
+  assert.equal(ids.roundCount.textContent, '14');
+  assert.equal(ids.sessionTitle.textContent, '样式检查');
+});
+
+test('不同运行实例的有效推送与单次读取允许重启后的低序号和较早恢复时间', async () => {
+  for (const channel of ['overlay', 'event', 'read']) {
+    const { ids, push, expand, onRead } = await overlay();
+    push('pending', { assistantCount: 46, snapshot: { instanceId: 'run-old', sequence: 900 }, at: 9000 });
+    if (channel === 'read') {
+      onRead(() => ({ sessionId: 'one', compaction: {
+        sessionId: 'one', assistantCount: 0, snapshot: { instanceId: 'run-new', sequence: 1 },
+        recovery: { state: 'failed', at: 1000 },
+      } }));
+      await expand();
+    } else {
+      await expand();
+      push('failed', { assistantCount: 0, snapshot: { instanceId: 'run-new', sequence: 1 }, channel, at: 1000 });
+    }
+    assert.equal(ids.roundCount.textContent, '0');
+    assert.equal(ids.compactionState.dataset.state, 'failed');
+    push(null, { assistantCount: 3, snapshot: { instanceId: 'run-new', sequence: 2 } });
+    push('pending', { assistantCount: 0, snapshot: { instanceId: 'run-new', sequence: 1 }, at: 10000 });
+    assert.equal(ids.roundCount.textContent, '3');
+    assert.equal(ids.recovery.hidden, true);
+  }
+});
+
+test('快照不会放宽同实例或无快照状态的恢复时间拒旧保护', async () => {
+  for (const channel of ['overlay', 'event', 'read']) for (const stamped of [false, true]) {
+    const { ids, push, expand, onRead } = await overlay();
+    const snapshot = stamped ? { instanceId: 'run-one', sequence: 1 } : undefined;
+    const nextSnapshot = stamped ? { ...snapshot, sequence: 2 } : undefined;
+    push('pending', { assistantCount: 46, snapshot, at: 2000, message: '当前恢复' });
+    if (channel === 'read') {
+      onRead(() => ({ compaction: {
+        sessionId: 'one', assistantCount: 0, snapshot: nextSnapshot,
+        recovery: { state: 'failed', at: 1000, message: '旧恢复' },
+      } }));
+      await expand();
+    } else {
+      await expand();
+      push('failed', { assistantCount: 0, snapshot: nextSnapshot, channel, at: 1000, message: '旧恢复' });
+    }
+    assert.equal(ids.roundCount.textContent, '46');
+    assert.equal(ids.recoveryMessage.textContent, '当前恢复');
+  }
+});
+
+test('缺失或无效快照沿用旧逻辑，不把合法较小计数冻结', async () => {
+  const invalid = [undefined, null, {}, { instanceId: '', sequence: 1 }, { instanceId: 1, sequence: 1 },
+    { instanceId: 'run-one', sequence: 0 }, { instanceId: 'run-one', sequence: -1 },
+    { instanceId: 'run-one', sequence: 1.5 }, { instanceId: 'run-one', sequence: '1' },
+    { instanceId: 'run-one', sequence: Number.MAX_SAFE_INTEGER + 1 }];
+  for (const snapshot of invalid) {
+    const { ids, push } = await overlay();
+    push(null, { assistantCount: 46, snapshot: { instanceId: 'run-one', sequence: 46 } });
+    push(null, { assistantCount: 0, snapshot });
+    assert.equal(ids.roundCount.textContent, '0');
+    push(null, { assistantCount: 1, snapshot: { instanceId: 'run-one', sequence: 1 } });
+    assert.equal(ids.roundCount.textContent, '1');
+  }
 });
 
 test('会话名读取支持主会话与子任务，切换清空旧标题，迟到响应和标识符不能冒充名称', async () => {

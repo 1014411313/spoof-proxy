@@ -38,7 +38,8 @@ test('运行屏、供应商屏、模型探针屏和设置屏符合手机任务�
 });
 
 test('附件薄荷森林配色、版本缓存标记和 reduced-motion 规则来自样式表', () => {
-  assert.equal(html.split('?v=1.2.102').length - 1, 1);
+  const version = JSON.parse(fs.readFileSync(path.join(__dirname, '../plugin.json'), 'utf8')).version;
+  assert.equal(html.split('?v=' + version).length - 1, 1);
   assert.ok(css.toLowerCase().includes('--paper:#fff'));
   assert.ok(css.toLowerCase().includes('--forest:#17382d'));
   assert.ok(css.toLowerCase().includes('--mint:#b4f378'));
@@ -64,7 +65,7 @@ test('密钥按原有方式显示，空值保留且仅显式删除', () => {
 
 test('供应商详情使用连续 select、switch 与真实 footer', () => {
   const detail = html.slice(html.indexOf('id="providerDetail"'), html.indexOf('id="sheetFooter"'));
-  for (const id of ['providerNativeCompact', 'providerContinueInNewSession']) {
+  for (const id of ['providerNativeCompact', 'codexIdentityStrip', 'stripStainless', 'rewriteBody']) {
     assert.equal([...detail.matchAll(new RegExp(`id="${id}"`, 'g'))].length, 1);
     assert.match(detail, new RegExp(`<button(?=[^>]*id="${id}")(?=[^>]*role="switch")(?=[^>]*aria-checked=)[^>]*>`));
   }
@@ -114,6 +115,40 @@ test('供应商默认项位于 footer，功能项保持附件顺序', () => {
   assert.ok(html.indexOf('id="providerDetail"') < html.indexOf('id="sheetFooter"'));
 });
 
+test('自动压缩是唯一续接入口，修改触发值不改变设置与连接详情中的新会话条件', () => {
+  assert.doesNotMatch(html, /continueInNewSession|压缩后新会话续接|模型不匹配时自动跳过续接/i);
+  assert.equal(html.match(/data-provider-toggle="autoCompact"/g)?.length, 1);
+  const settings = html.match(/<section id="settings-advanced"[\s\S]*?<\/section>/)[0];
+  const hint = settings.match(/id="compactHandoffHint">([^<]+)/)[1];
+  assert.match(hint, /自动压缩成功后.*保留的助手消息超过\s*45\s*条且有本轮有效交接.*才.*完整交接.*同供应商同模型的新会话.*否则在原会话发送一次「继续」/);
+  const {context} = createProviderContext();
+  addFunction(context,'syncSettingsControls','\nfunction renderHostStatus');
+  context.$('compactHandoffHint').textContent = hint;
+  for (const threshold of [40, 94]) {
+    context.$('nativeCompactInterval').value = String(threshold);
+    context.syncSettingsControls();
+    const detail = context.$('providerCompactHint').textContent;
+    assert.ok(detail.includes(`到 ${threshold} 条`));
+    assert.ok(detail.includes(hint));
+  }
+});
+
+test('预览连接和会话模型在保存前后均不携带旧续接开关', async () => {
+  const window = {};
+  vm.runInNewContext(require('./preview.cjs').bridgeScript(), { window, URL });
+  for (const enabled of [true, false]) {
+    const { config, compaction, sessionModel } = await window.aicode.invoke('ui.getState');
+    assert.equal(compaction.autoCompact, enabled);
+    for (const item of [...config.providers, compaction.model, sessionModel]) {
+      assert.equal(Object.hasOwn(item, 'continueInNewSession'), false);
+    }
+    if (enabled) {
+      config.providers.find(p => p.id === config.defaultProviderId).autoCompact = false;
+      await window.aicode.invoke('ui.saveConfig', config);
+    }
+  }
+});
+
 function makeDom() {
   class Element {
     constructor(tag='div') { this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.style={};this.attributes={};this.value='';this.checked=false;this.disabled=false;this.textContent='';this.className='';this.classList={toggle(){},add(){},remove(){}};this.type=''; }
@@ -122,12 +157,12 @@ function makeDom() {
     querySelectorAll(selector){if(selector==='input[data-id]')return this.children.flatMap(child=>child.children||[]).filter(item=>item.tagName==='INPUT'&&item.dataset.id);return [];}
     focus(){} reportValidity(){} setCustomValidity(value){this.customValidity=value;} closest(){return null;}
   }
-  const ids=new Map(),document={getElementById(id){if(!ids.has(id))ids.set(id,new Element());return ids.get(id);},createElement(tag){return new Element(tag);},querySelector(){return null;},querySelectorAll(selector){if(selector==='#providerConnection [data-provider-toggle]')return ['providerNativeCompact','providerContinueInNewSession','stripStainless','rewriteBody','codexIdentityStrip'].map(id=>document.getElementById(id));return [];}};
+  const ids=new Map(),document={getElementById(id){if(!ids.has(id))ids.set(id,new Element());return ids.get(id);},createElement(tag){return new Element(tag);},querySelector(){return null;},querySelectorAll(selector){if(selector==='#providerConnection [data-provider-toggle]')return [...ids.values()].filter(button=>button.dataset.providerToggle);return [];}};
   return {document,ids,Element};
 }
 function createProviderContext(){
   const {document,ids,Element}=makeDom();
-  const context={document,URL,providerHeaderDrafts:new Map(),$:id=>document.getElementById(id),address:()=> 'http://127.0.0.1:8788/v1',draft:{defaultProviderId:'alpha',providers:[{id:'alpha',name:'Alpha',upstream:'https://alpha.example/v1',apiKeys:[],compactEnabled:true,proxyCompact:false,nativeCompact:true,continueInNewSession:false},{id:'beta',name:'Beta',upstream:'https://beta.example/v1',apiKeys:[],compactEnabled:false,proxyCompact:true,nativeCompact:false,continueInNewSession:true}]},selected:'alpha',state:{profiles:[]},dirty:false,generation:0,catalog:null,saving:false,probeRunning:false,loadFailed:false,modelsLoading:false,providerSheetId:'',providerSheetRef:null,fillOptions(element,options,value){element.value=options.some(option=>option[0]===value)?value:options[0]?.[0]||'';},setSegmented(){},renderProviderList(){},renderKeys(){},renderModels(){},markDirty(){context.dirty=true;},resetDeleteArm(){},clearProbePlan(){},toast(){},showProviderDetail(){},clone(value){return JSON.parse(JSON.stringify(value));},Event:class Event{},Element};
+  const context={document,URL,providerHeaderDrafts:new Map(),$:id=>document.getElementById(id),address:()=> 'http://127.0.0.1:8788/v1',draft:{defaultProviderId:'alpha',providers:[{id:'alpha',name:'Alpha',upstream:'https://alpha.example/v1',apiKeys:[],compactEnabled:true,proxyCompact:false,nativeCompact:true},{id:'beta',name:'Beta',upstream:'https://beta.example/v1',apiKeys:[],compactEnabled:false,proxyCompact:true,nativeCompact:false}]},selected:'alpha',state:{profiles:[]},dirty:false,generation:0,catalog:null,saving:false,probeRunning:false,loadFailed:false,modelsLoading:false,providerSheetId:'',providerSheetRef:null,fillOptions(element,options,value){element.value=options.some(option=>option[0]===value)?value:options[0]?.[0]||'';},setSegmented(){},renderProviderList(){},renderKeys(){},renderModels(){},markDirty(){context.dirty=true;},resetDeleteArm(){},clearProbePlan(){},toast(){},showProviderDetail(){},clone(value){return JSON.parse(JSON.stringify(value));},Event:class Event{},Element};
   for (const [, id, field] of html.matchAll(/<button id="([^"]+)"[^>]*data-provider-toggle="([^"]+)"/g)) context.$(id).dataset.providerToggle=field;
   context.window=context;vm.createContext(context);vm.runInContext('function current(){return draft.providers.find(provider=>provider.id===selected);}',context);return {context,ids};
 }
@@ -152,13 +187,15 @@ test('真实供应商切换、switch 和默认操作保留独立 draft 且有 re
   const alpha=context.draft.providers[0],beta=context.draft.providers[1],checked=id=>ids.get(id).getAttribute('aria-checked')==='true';
   context.fillProvider();context.providerSheetId='alpha';context.providerSheetRef=alpha;
   assert.equal(ids.get('providerApiUrl').textContent,'http://127.0.0.1:8788/p/alpha/v1');
-  for(const id of ['providerNativeCompact','providerContinueInNewSession'])ids.get(id).onclick();
+  ids.get('providerNativeCompact').onclick();
   context.$('archiveProvider').value='beta';
-  context.collectProvider();assert.deepEqual([alpha.autoCompact,alpha.nativeCompact,alpha.continueInNewSession,alpha.archiveProvider],[false,true,true,'beta']);assert.equal(alpha.codexVersion,'latest');
+  context.collectProvider();assert.deepEqual([alpha.autoCompact,alpha.nativeCompact,alpha.archiveProvider],[false,true,'beta']);assert.equal(alpha.codexVersion,'latest');
+  assert.equal(Object.hasOwn(alpha,'continueInNewSession'),false);
   context.$('codexVersion').value='0.160.0';context.collectProvider();assert.equal(alpha.codexVersion,'0.160.0');
-  await context.selectProvider('beta');assert.equal(context.selected,'beta');assert.deepEqual([checked('providerNativeCompact'),checked('providerContinueInNewSession')],[false,true]);
-  for(const id of ['providerNativeCompact','providerContinueInNewSession'])ids.get(id).onclick();
-  context.collectProvider();ids.get('isDefaultButton').onclick();assert.equal(context.draft.defaultProviderId,'beta');assert.deepEqual([beta.autoCompact,beta.nativeCompact,beta.continueInNewSession],[true,false,false]);
+  await context.selectProvider('beta');assert.equal(context.selected,'beta');assert.equal(checked('providerNativeCompact'),false);
+  ids.get('providerNativeCompact').onclick();
+  context.collectProvider();ids.get('isDefaultButton').onclick();assert.equal(context.draft.defaultProviderId,'beta');assert.deepEqual([beta.autoCompact,beta.nativeCompact],[true,false]);
+  assert.equal(Object.hasOwn(beta,'continueInNewSession'),false);
   await context.selectProvider('alpha');assert.equal(checked('providerNativeCompact'),false);assert.equal(context.$('archiveProvider').value,'beta');
   await context.selectProvider('beta');assert.equal(checked('providerNativeCompact'),true);
   assert.equal(context.providerRefGuard('beta',beta),true);context.selected='alpha';assert.equal(context.providerRefGuard('beta',beta),false);
@@ -215,7 +252,7 @@ test('空密钥保留原值，无效请求头阻断真实供应商切换', async
   const { context }=createProviderContext(),provider=context.draft.providers[0];provider.apiKeys=[{id:'keep',value:'existing-secret'}];
   const input=new context.Element('input');input.dataset.id='keep';input.value='';const row=new context.Element();row.children=[input];context.$('keys').children=[row];
   Object.assign(context.$('extraHeaders'),{value:'{}'});context.$('name').value=provider.name;context.$('upstream').value=provider.upstream;context.$('profile').value='codex';
-  for(const [id,on] of [['providerNativeCompact',true],['providerContinueInNewSession',false],['stripStainless',true],['rewriteBody',false]])context.$(id).setAttribute('aria-checked',String(on));
+  for(const [id,on] of [['providerNativeCompact',true],['stripStainless',true],['rewriteBody',false]])context.$(id).setAttribute('aria-checked',String(on));
   addFunction(context,'collectProvider','\nfunction validateConfigFields');context.collectProvider({validate:true,preserveInputs:true});assert.equal(provider.apiKeys[0].value,'existing-secret');
   const code=scripts[0],start=code.indexOf('function providerRefGuard('),end=code.indexOf('\nfunction renderProviderFeatureButtons',start);vm.runInContext(code.slice(start,end),context);
   context.showProviderDetail=()=>{context.providerSheetId=context.selected;context.providerSheetRef=context.current();};context.$('extraHeaders').value='{invalid json';await context.selectProvider('beta');assert.equal(context.selected,'alpha');assert.equal(context.$('extraHeaders').value,'{invalid json');assert.match(context.$('extraHeaders').customValidity,/有效 JSON/);

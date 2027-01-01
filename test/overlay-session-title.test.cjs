@@ -250,8 +250,18 @@ test('选择仅绑定浮窗并回传对应压缩状态，发布状态后仍可�
   assert.deepEqual(await rt.select('child', 15), { ok: true });
   const { compaction } = await rt.call('ui.getState');
   assert.equal(compaction.sessionId, 'child');
-  assert.deepEqual(rt.pickerReplies(), [pickerReply('sessionSelect', 15, { sessionId: 'child', compaction })]);
-  assert.deepEqual((await published).compaction, compaction);
+  const selected = rt.pickerReplies()[0].payload.compaction;
+  assert.deepEqual(rt.pickerReplies(), [pickerReply('sessionSelect', 15, {
+    sessionId: 'child', compaction: { ...compaction, snapshot: selected.snapshot },
+  })]);
+  const pushed = (await published).compaction;
+  assert.deepEqual(pushed, { ...compaction, snapshot: pushed.snapshot });
+  assert.match(selected.snapshot.instanceId, /^[0-9a-f-]{36}$/i);
+  for (const current of [selected, compaction, pushed]) {
+    assert.equal(current.snapshot.instanceId, selected.snapshot.instanceId);
+    assert.ok(Number.isSafeInteger(current.snapshot.sequence) && current.snapshot.sequence > 0);
+    if (current !== selected) assert.ok(current.snapshot.sequence > selected.snapshot.sequence);
+  }
   await rt.boot('sibling', 'subagent');
   assert.equal((await rt.call('ui.getState')).sessionId, 'child');
   await rt.call('ui.overlay.bindSession', { sessionId: 'parent' });

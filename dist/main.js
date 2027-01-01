@@ -18,7 +18,6 @@ const keepAliveAgent = new https.Agent({
 const readline = require('readline');
 const { Readable } = require('stream');
 const providers = require('./providers');
-const compact = require('./compact');
 const codexIdentity = require('./codex-identity');
 const codexBody = require('./codex-body');
 const turnGuard = require('./turn-guard');
@@ -176,11 +175,6 @@ function scheduleHostModelSync(delay = 250) {
   if (hostModelSyncTimer.unref) hostModelSyncTimer.unref();
 }
 const responseKeys = new Map();
-const backgroundSummaries = new Map();
-const backgroundSummaryWarnings = new Map();
-const backgroundSummaryPending = new Map();
-const BACKGROUND_LIMIT = 48;
-const MAX_BACKGROUND_SUMMARIES = 8;
 const MAX_RUNTIME_LOGS = 100;
 const PLUGIN_VERSION = String(require('../plugin.json').version || '');
 
@@ -539,6 +533,8 @@ let compactionData = { version: 1, sessions: {}, processedRuns: [], roundFloors:
 let compactionLoaded = false;
 let compactionQueue = Promise.resolve();
 const compactionStatus = { state: 'unverified_disabled', sessionId: null, rounds: 0, assistantCount: null, autoCompact: null, threshold: 90, lastConfirmedAt: null };
+const compactionSnapshotInstanceId = crypto.randomUUID();
+let compactionSnapshotSequence = 0;
 let runtimeLogs = [];
 let runtimeLogsLoaded = false;
 let runtimeLogQueue = Promise.resolve();
@@ -580,7 +576,6 @@ function sessionModelStatus(sessionId) {
       providerId: session.providerId,
       modelId: telemetrySafeModel(session.modelId),
       nativeCompact: provider.autoCompact,
-      continueInNewSession: provider.continueInNewSession === true,
       proxyCompact: provider.proxyCompact === true,
     };
   } catch (_) { return null; }
@@ -762,12 +757,13 @@ function compactionStatusFor(sessionId) {
   return {
     state: lastConfirmedAt ? 'confirmed_observed' : (thresholdReached ? 'threshold_blocked_unverified' : 'unverified_disabled'),
     sessionId: sessionId || null,
+    snapshot: { instanceId: compactionSnapshotInstanceId, sequence: ++compactionSnapshotSequence },
     rounds,
     threshold,
     assistantCount,
     autoCompact,
     thresholdReached,
-    recovery: recoveryStates.get(sessionId) || (autoCompact && seen?.waiting && seen.stage) || (queued ? { state: 'queued', message: '已达到触发值，等待本次任务结束后压缩。', at: seen.at } : null),
+    recovery: session?.needsNewSession ? { state: 'failed', message: newSessionHint, at: session.historyRejectedAt } : recoveryStates.get(sessionId) || (autoCompact && seen?.waiting && seen.stage) || (queued ? { state: 'queued', message: '已达到触发值，等待本次任务结束后压缩。', at: seen.at } : null),
     lastConfirmedAt,
     lastRunId,
     lastConfirmedRunId,
@@ -878,6 +874,199 @@ function codexIdentityFor(headers, body) {
 const sessionAssistantCounts = new Map();
 const activeRunIds = new Map();
 const maintenanceRuns = new Map();
+const maintenanceCheckInterval = 2000;
+const maintenanceWaitTimeout = 30000;
+
+function clearMaintenanceTimers(run) {
+  if (!run) return;
+  clearTimeout(run.handoff?.timer);
+  if (run.handoff) run.handoff.closed = true;
+  if (run.pause) {
+    clearTimeout(run.pause.timer);
+    clearTimeout(run.pause.timeout);
+    run.pause.closed = true;
+  }
+}
+
+function currentMaintenanceSeen(sessionId, run) {
+  const seen = sessionAssistantCounts.get(sessionId);
+  const session = compactionData.sessions[sessionId];
+  return !shuttingDown && !manuallyStopped && !run.maintenanceCancelled && maintenanceRuns.get(sessionId) === run && activeRunIds.get(sessionId) === run.id &&
+    !run.uncertain && seen?.run === run && seen.waiting && seen.providerId === run.handoff?.providerId &&
+    seen.modelId === run.handoff?.modelId && autoProvider(seen.providerId)?.autoCompact &&
+    !session?.pendingCompaction && !preparingCompactions.has(sessionId) && !backgroundCompactionSessions.has(sessionId) &&
+    !waitingRetries.has(sessionId) && Date.now() >= (session?.compactionGraceUntil || 0) &&
+    Date.now() - (session?.lastBackgroundCompactAt || 0) >= 120000 ? seen : null;
+}
+
+function handoffRecord(message, at) {
+  if (String(message.role).toLowerCase() !== 'assistant' || message.isError || message.isCompactionMarker ||
+      message.isContextSummary || message.type === 'agent.compaction' || message.toolName ||
+      (message.toolCalls != null && (!Array.isArray(message.toolCalls) || message.toolCalls.length)) ||
+      typeof message.id !== 'string' || !message.id.trim() || typeof message.content !== 'string') return null;
+  const text = message.content;
+  const newline = text.indexOf('\n');
+  if (newline < 0 || text.slice(0, newline).trim() !== turnGuard.HANDOFF_MARK || !text.slice(newline + 1).trim()) return null;
+  return { id: message.id, at, text };
+}
+
+async function readMaintenanceHandoff(sessionId, run) {
+  const page = await hostCall('host.chat.listMessages', { sessionId, after: run.handoff.at, limit: 20 }, 2500).catch(() => null);
+  if (page?.sessionId && page.sessionId !== sessionId) return { cancelled: true };
+  if (page?.sessionId !== sessionId || page.hasMore !== false || !Array.isArray(page.messages)) return null;
+  const records = [];
+  for (const message of page.messages) {
+    if (!message) return null;
+    const stamp = message.timestamp ?? message.createdAt;
+    const at = typeof stamp === 'number' ? stamp : Date.parse(stamp);
+    if (!Number.isFinite(at) || at > Date.now()) return null;
+    if (at <= run.handoff.at) continue;
+    if ((message.sessionId && message.sessionId !== sessionId) || (message.runId && message.runId !== run.id)) return { cancelled: true };
+    const role = String(message.role || '').toLowerCase();
+    if (role === 'user' && message.isCompactionMarker !== true) return { cancelled: true };
+    const record = !message.isCompacted && handoffRecord(message, at);
+    if (record) records.push(record);
+  }
+  return records.length === 1 ? records[0] : records.length === 0 ? { empty: true } : null;
+}
+
+function maintenanceRunStateMatches(state, sessionId, run) {
+  return state?.sessionId === sessionId && typeof state.run?.running === 'boolean' &&
+    (!state.run.runId || state.run.runId === run.id) && (!state.run.id || state.run.id === run.id);
+}
+
+function cancelMaintenancePause(sessionId, run) {
+  run.maintenanceCancelled = true;
+  clearMaintenanceTimers(run);
+  const seen = sessionAssistantCounts.get(sessionId);
+  if (seen?.run === run) {
+    seen.waiting = false;
+    seen.stage = null;
+    publishCompactionStatus(sessionId);
+  }
+}
+
+function failMaintenancePause(sessionId, run, message) {
+  if (run.pause?.closed) return;
+  cancelMaintenancePause(sessionId, run);
+  void reportRecovery(sessionId, 'failed', message);
+}
+
+async function compressStoppedMaintenance(sessionId, run) {
+  const pause = run.pause;
+  if (!pause || pause.closed || !pause.finishedStatus || (pause.finishedStatus !== 'success' && !pause.accepted)) return false;
+  const state = await hostCall('host.chat.getRunState', { sessionId }, 2000).catch(() => null);
+  if (state?.sessionId === sessionId && ((state.run?.runId && state.run.runId !== run.id) || (state.run?.id && state.run.id !== run.id))) {
+    cancelMaintenancePause(sessionId, run);
+    return false;
+  }
+  if (!maintenanceRunStateMatches(state, sessionId, run) || state.run.running !== false) return false;
+  const record = await readMaintenanceHandoff(sessionId, run);
+  if (pause.closed || !currentMaintenanceSeen(sessionId, run)) return false;
+  if (record?.cancelled) {
+    cancelMaintenancePause(sessionId, run);
+    return false;
+  }
+  if (!record || (!pause.natural && (record.id !== pause.record.id || record.at !== pause.record.at))) return false;
+  if (Date.now() >= pause.deadline) return false;
+  const seen = currentMaintenanceSeen(sessionId, run);
+  if (!seen) return false;
+  // 先关闭停止重试，再登记压缩；迟到的回执和重复结束事件不能启动第二次。
+  clearMaintenanceTimers(run);
+  seen.handoff = true;
+  await maybeBackgroundNativeCompact({ sessionId, runId: run.id }, false, record.empty ? null : record);
+  return true;
+}
+
+async function checkMaintenancePause(sessionId, run) {
+  const pause = run.pause;
+  if (!pause || pause.closed || pause.checking) return;
+  clearTimeout(pause.timer);
+  if (!currentMaintenanceSeen(sessionId, run)) { cancelMaintenancePause(sessionId, run); return; }
+  if (Date.now() >= pause.deadline) {
+    failMaintenancePause(sessionId, run, '未在 30 秒内确认原任务已停止，未发送压缩命令，请检查后手动压缩。');
+    return;
+  }
+  pause.checking = true;
+  try {
+    if (run.stopInFlight) {
+      const accepted = await run.stop;
+      if (pause.closed || !currentMaintenanceSeen(sessionId, run)) return;
+      if (accepted) pause.accepted = true;
+    }
+    const record = await readMaintenanceHandoff(sessionId, run);
+    if (pause.closed || !currentMaintenanceSeen(sessionId, run)) { cancelMaintenancePause(sessionId, run); return; }
+    if (record?.cancelled) { cancelMaintenancePause(sessionId, run); return; }
+    if (!record || (!pause.natural && (record.id !== pause.record.id || record.at !== pause.record.at))) return;
+    const state = await hostCall('host.chat.getRunState', { sessionId }, 2000).catch(() => null);
+    const seen = currentMaintenanceSeen(sessionId, run);
+    if (!seen || pause.closed || Date.now() >= pause.deadline) return;
+    if (state?.sessionId === sessionId && ((state.run?.runId && state.run.runId !== run.id) || (state.run?.id && state.run.id !== run.id))) {
+      cancelMaintenancePause(sessionId, run);
+      return;
+    }
+    if (!maintenanceRunStateMatches(state, sessionId, run) || state.run.running !== true) {
+      await compressStoppedMaintenance(sessionId, run);
+      return;
+    }
+    if (pause.legacy || record.empty || pause.nextStopAt > Date.now()) return;
+    pause.nextStopAt = Date.now() + maintenanceCheckInterval;
+    pause.attempts++;
+    maintenanceStage(sessionId, seen, 'protecting', pause.attempts === 1
+      ? '已获取本轮交接，正在停止原任务，确认停止后压缩。'
+      : '原任务仍在运行，正在重试停止（第 ' + pause.attempts + ' 次），尚未发送压缩命令。');
+    pause.stopRequested = true;
+    pause.stop = hostCall('host.chat.stop', { sessionId }, Math.min(4000, pause.deadline - Date.now())).catch(() => null);
+    const result = await pause.stop;
+    if (pause.closed || !currentMaintenanceSeen(sessionId, run)) return;
+    if (result?.accepted === true && result.sessionId === sessionId) pause.accepted = true;
+    if (pause.finishedStatus) await compressStoppedMaintenance(sessionId, run);
+  } finally {
+    pause.checking = false;
+    if (!pause.closed) {
+      const delay = pause.nextStopAt > Date.now() ? pause.nextStopAt - Date.now() : maintenanceCheckInterval;
+      pause.timer = setTimeout(() => { void checkMaintenancePause(sessionId, run); }, delay);
+      pause.timer.unref();
+    }
+  }
+}
+
+function scheduleMaintenanceHandoff(sessionId, run) {
+  const handoff = run?.handoff;
+  if (!handoff || handoff.closed || handoff.timer || handoff.checking || (run.finished && handoff.finishedStatus !== 'success') || run.pause || !currentMaintenanceSeen(sessionId, run)) return;
+  if (!handoff.deadline) handoff.deadline = Date.now() + maintenanceWaitTimeout;
+  handoff.timer = setTimeout(async () => {
+    handoff.timer = null;
+    if (handoff.closed || (run.finished && handoff.finishedStatus !== 'success') || run.pause || !currentMaintenanceSeen(sessionId, run)) return;
+    if (Date.now() >= handoff.deadline) { handoff.closed = true; return; }
+    handoff.checking = true;
+    try {
+      const record = await readMaintenanceHandoff(sessionId, run);
+      if (handoff.closed || (run.finished && handoff.finishedStatus !== 'success') || run.pause || !currentMaintenanceSeen(sessionId, run)) return;
+      if (record?.cancelled) { cancelMaintenancePause(sessionId, run); return; }
+      if (record && (!record.empty || handoff.finishedStatus === 'success')) {
+        handoff.closed = true;
+        const pause = {
+          record: { id: record.id, at: record.at }, natural: handoff.finishedStatus === 'success', finishedStatus: handoff.finishedStatus,
+          attempts: run.stopAttempted ? 1 : 0, stopRequested: run.stopAttempted === true, accepted: run.stopAccepted === true,
+          nextStopAt: (run.stopRequestedAt || 0) + maintenanceCheckInterval, deadline: Date.now() + maintenanceWaitTimeout,
+        };
+        run.pause = pause;
+        pause.timeout = setTimeout(() => {
+          if (maintenanceRuns.get(sessionId) === run && !pause.closed) {
+            failMaintenancePause(sessionId, run, '未在 30 秒内确认原任务已停止，未发送压缩命令，请检查后手动压缩。');
+          }
+        }, maintenanceWaitTimeout);
+        pause.timeout.unref();
+        await checkMaintenancePause(sessionId, run);
+      }
+    } finally {
+      handoff.checking = false;
+      if (!handoff.closed) scheduleMaintenanceHandoff(sessionId, run);
+    }
+  }, maintenanceCheckInterval);
+  handoff.timer.unref();
+}
 
 function maintenanceStage(sessionId, seen, state, message) {
   const previous = recoveryStates.get(sessionId)?.state;
@@ -889,14 +1078,14 @@ function maintenanceStage(sessionId, seen, state, message) {
 function trackMaintenanceTool(payload, started) {
   const { sessionId, runId, callId } = payload;
   const run = maintenanceRuns.get(sessionId);
-  if (!run || run.id !== runId || run.finished) return;
+  if (!run || run.id !== runId || (run.finished && started)) return;
   if (typeof callId !== 'string' || !callId || callId.length > 256) { run.uncertain = true; return; }
   if (started) {
     if (run.tools.size >= 512) { run.uncertain = true; return; }
     run.tools.add(callId);
   } else if (run.tools.delete(callId)) run.completedTools++;
   const seen = sessionAssistantCounts.get(sessionId);
-  if (!seen?.waiting || seen.run !== run || !seen.stage) return;
+  if (!seen?.waiting || seen.run !== run || !seen.stage || run.pause) return;
   if (started && seen.count >= config.nativeCompactInterval) {
     maintenanceStage(sessionId, seen, 'waitingTools', '正在等待本次工具执行完成，不中断工具。');
   } else if (!run.tools.size && seen.stage.state === 'waitingTools') {
@@ -906,7 +1095,7 @@ function trackMaintenanceTool(payload, started) {
 
 function maintenanceAllowed(sessionId, seen) {
   const run = seen.run, session = compactionData.sessions[sessionId];
-  return !shuttingDown && run && maintenanceRuns.get(sessionId) === run && !run.finished && !run.uncertain &&
+  return !shuttingDown && run && maintenanceRuns.get(sessionId) === run && !run.finished && !run.uncertain && !run.pause && !run.maintenanceCancelled &&
     sessionAssistantCounts.get(sessionId) === seen && seen.waiting && autoProvider(seen.providerId)?.autoCompact &&
     !session?.pendingCompaction && !preparingCompactions.has(sessionId) && !backgroundCompactionSessions.has(sessionId) &&
     !waitingRetries.has(sessionId) && Date.now() >= (session?.compactionGraceUntil || 0) &&
@@ -920,16 +1109,21 @@ async function stopAtMaintenanceBoundary(sessionId, seen, res) {
       (current.run.runId && current.run.id && current.run.runId !== current.run.id) ||
       res.destroyed || !maintenanceAllowed(sessionId, seen) || run.tools.size || run.stopAttempted || seen.count < config.nativeCompactInterval + 5) return false;
   run.stopAttempted = true;
+  run.stopRequestedAt = Date.now();
+  run.stopInFlight = true;
   seen.handoff = true;
   maintenanceStage(sessionId, seen, 'protecting', '交接后仍在调用工具，正在请求安全暂停。');
   // stop 的接收回执和原任务 cancelled 钩子可能以任一顺序到达；两者齐全才允许压缩。
   seen.stop = hostCall('host.chat.stop', { sessionId }, 4000).then(result =>
     result?.accepted === true && result.sessionId === sessionId, () => false);
-  if (!await seen.stop) return false;
+  run.stop = seen.stop;
+  const accepted = await seen.stop;
+  run.stopInFlight = false;
+  if (!accepted) return false;
   run.stopAccepted = true;
-  if (!run.finished) {
+  if (!run.finished && !run.pause) {
     const timeout = setTimeout(() => {
-      if (run.finished || sessionAssistantCounts.get(sessionId) !== seen || maintenanceRuns.get(sessionId) !== run) return;
+      if (run.finished || run.pause || sessionAssistantCounts.get(sessionId) !== seen || maintenanceRuns.get(sessionId) !== run) return;
       seen.waiting = false;
       void reportRecovery(sessionId, 'failed', '未确认原任务已暂停，请检查后手动压缩。');
     }, 15000);
@@ -960,7 +1154,7 @@ async function prepareMaintenance(sessionId, seen, body, path, res) {
   }
   if (!turnGuard.addMaintenanceHint(body, path, pause)) return;
   if (pause) {
-    if (run.handoff?.providerId !== seen.providerId) run.handoff = { providerId: seen.providerId, completedTools: run.completedTools };
+    if (run.handoff?.providerId !== seen.providerId) run.handoff = { providerId: seen.providerId, modelId: seen.modelId, at: seen.at, completedTools: run.completedTools };
     seen.handoff = true;
     maintenanceStage(sessionId, seen, 'handoff', '已请求模型暂停新工具并交接进度，等待本轮结束。');
   } else {
@@ -970,20 +1164,30 @@ async function prepareMaintenance(sessionId, seen, body, path, res) {
   return 'hint';
 }
 
-async function canResumeSession(sessionId, seen) {
+async function readResumeWindow(sessionId, seen, operation) {
   const page = await hostCall('host.chat.listMessages', { sessionId, after: seen.at, limit: 20 }, 2500).catch(() => null);
-  if (page?.sessionId !== sessionId || page.hasMore !== false || !Array.isArray(page.messages)) return false;
+  if (page?.sessionId !== sessionId || page.hasMore !== false || !Array.isArray(page.messages)) return null;
+  let handoff = operation?.handoff;
+  let ambiguous = false;
   for (const message of page.messages) {
-    if (!message || (message.sessionId && message.sessionId !== sessionId)) return false;
+    if (!message || (message.sessionId && message.sessionId !== sessionId)) return null;
     const role = String(message.role || '').toLowerCase();
     // AiCode 将压缩标记以 user 角色与摘要一起保存；只信宿主字段，不按标记文案放行。
-    if (role === 'user' && message.isCompactionMarker !== true && message.content !== '/compress') return false;
+    if (role === 'user' && message.isCompactionMarker !== true) return null;
     if (role !== 'assistant' || message.isContextSummary || message.type === 'agent.compaction') continue;
     const stamp = message.timestamp ?? message.createdAt;
     const at = typeof stamp === 'number' ? stamp : Date.parse(stamp);
-    if (!Number.isFinite(at) || at < seen.at || (message.runId && message.runId !== seen.run?.id)) return false;
+    if (!Number.isFinite(at) || at < seen.at || (message.runId && message.runId !== seen.run?.id)) return null;
+    if (!operation || at <= seen.at || at > operation.startedAt) continue;
+    const record = handoffRecord(message, at);
+    if (handoff && message.id === handoff.id) {
+      if (!record || at !== handoff.at || record.text !== handoff.text) return null;
+    } else if (record) {
+      if (handoff) ambiguous = true;
+      else handoff = record;
+    }
   }
-  return true;
+  return { handoff: ambiguous ? null : handoff };
 }
 
 function autoProvider(providerId) {
@@ -995,7 +1199,9 @@ function rememberAssistantCount(sessionId, body, providerId, partial) {
   if (!sessionId) return;
   const input = body.input ?? body.messages;
   const count = partial || !Array.isArray(input) ? null : turnGuard.countAssistantTurns(input);
-  const seen = { count, providerId, modelId: body.model, waiting: true, at: Date.now(), run: maintenanceRuns.get(sessionId) };
+  const seen = { count, providerId, modelId: body.model, waiting: !needsNewSession(sessionId), at: Date.now(), run: maintenanceRuns.get(sessionId) };
+  const stopping = handoffStops.get(sessionId);
+  if (stopping) stopping.changed = true;
   sessionAssistantCounts.set(sessionId, seen);
   publishCompactionStatus(sessionId);
   if (sessionAssistantCounts.size > 512) {
@@ -1028,118 +1234,211 @@ function isTurnLimitErrorText(text) {
   return typeof text === 'string' && text.length > 0 && TURN_LIMIT_ERROR.test(text);
 }
 
-const postCompactionChecks = new Set();
-const backgroundCompactionSessions = new Map();
-
-async function pickArchiveRoute(cfg, currentModel) {
-  const setting = typeof cfg?.archiveProvider === 'string' ? cfg.archiveProvider : 'auto';
-  if (setting === '') return null;
-  let aggregate = null;
-  try { aggregate = await loadAggregateModels(); } catch (_) {}
-  const candidates = [];
-  const seen = new Set();
-  if (aggregate && aggregate.routes) {
-    for (const [alias, route] of aggregate.routes) {
-      if (!route || route.providerId === cfg.id) continue;
-      if (setting !== 'auto' && route.providerId !== setting) continue;
-      const other = activeConfig(route.providerId);
-      if (!other || !other.upstream) continue;
-      if ((other.profile || 'codex') !== (cfg.profile || 'codex')) continue;
-      const candidateKey = route.providerId + '/' + route.model;
-      if (seen.has(candidateKey)) continue;
-      seen.add(candidateKey);
-      candidates.push({ providerId: route.providerId, model: route.model, alias });
-    }
-  }
-  if (!candidates.length && currentModel) {
-    for (const other of config.providers || []) {
-      if (other.id === cfg.id || !other.upstream) continue;
-      if (setting !== 'auto' && other.id !== setting) continue;
-      if ((other.profile || 'codex') !== (cfg.profile || 'codex')) continue;
-      candidates.push({ providerId: other.id, model: currentModel, alias: null });
-    }
-  }
-  if (!candidates.length) return null;
-  candidates.sort((a, b) => {
-    const sameA = a.model === currentModel ? 0 : 1;
-    const sameB = b.model === currentModel ? 0 : 1;
-    if (sameA !== sameB) return sameA - sameB;
-    return (a.providerId + '/' + a.model).localeCompare(b.providerId + '/' + b.model);
-  });
-  return candidates[0];
-}
-
-async function postArchiveRequest(route, payload) {
-  const archiveCfg = activeConfig(route.providerId);
-  if (!archiveCfg || !archiveCfg.upstream) throw new Error('归档供应商不可用');
-  let token = '';
-  try { token = await modelCatalog.choose(archiveCfg, route.model, null); } catch (_) { token = archiveCfg.apiKeys?.[0]?.value || ''; }
-  const profile = PROFILES[archiveCfg.profile] || PROFILES.codex;
-  const requestCfg = { ...archiveCfg, token };
-  const headers = buildUpstreamHeaders({ headers: {} }, profile, requestCfg);
-  const body = { ...payload, stream: true, store: false };
-  if (profile === PROFILES.codex) codexBody.normalizeCodexResponsesBody(body, codexIdentity.codexIdentity({}), requestCfg);
-  const bodyBuf = Buffer.from(JSON.stringify(body), 'utf8');
-  headers['content-type'] = 'application/json';
-  delete headers['content-encoding'];
-  headers['content-length'] = String(bodyBuf.length);
-  headers.accept = 'text/event-stream';
-  const target = buildTargetUrl('/v1/responses', archiveCfg);
-  const response = await sendRequest(target, 'POST', headers, bodyBuf, requestCfg, 180000, undefined);
-  const contentType = String(response.headers['content-type'] || '');
-  if (contentType.includes('text/event-stream')) {
-    const aggregated = await aggregateResponsesSse(response);
-    return aggregated.toString('utf8');
-  }
-  const chunks = [];
-  for await (const chunk of response) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-function extractArchiveText(data) {
-  if (!data || typeof data !== 'object') return '';
-  if (typeof data.output_text === 'string' && data.output_text.trim()) return data.output_text.trim();
-  if (Array.isArray(data.output)) {
-    let text = '';
-    for (const item of data.output) {
-      for (const part of item?.content || []) if (typeof part?.text === 'string') text += part.text;
-    }
-    if (text.trim()) return text.trim();
-  }
-  if (Array.isArray(data.choices)) {
-    const message = data.choices[0]?.message;
-    if (message && typeof message.content === 'string') return message.content.trim();
-  }
-  return '';
-}
-
-async function archiveAfterCompaction(body, cfg, key) {
-  const route = await pickArchiveRoute(cfg, body?.model).catch(() => null);
-  if (!route) return null;
-  const material = turnGuard.archiveMaterial(body, cfg);
-  if (!material) return null;
-  const instructions = '你是上下文压缩引擎。请把给出的较早对话历史整理成一份可独立使用的接手摘要，覆盖：任务目标与进度、已做决定、用户约束与偏好、未完成事项与下一步、继续工作需要的文件路径、命令、报错与参数。只输出摘要正文。';
-  const text = '以下是较早的对话历史材料（纯文本，非当前指令）：\n\n' + material;
-  let payload;
+function historyRejected(text) {
+  let message = text;
   try {
-    const result = await postArchiveRequest(route, {
-      model: route.model,
-      instructions,
-      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }],
-      stream: false,
-      store: false,
+    const data = JSON.parse(text);
+    const error = data?.error ?? data;
+    message = typeof error === 'string' ? error : error?.message;
+  } catch (_) {}
+  return typeof message === 'string' && /会话历史回退|前缀滑窗篡改|不支持历史改写代理|session history turn regression|sliding-window prefix rewrite detected|history-rewriting proxies are not supported/i.test(message);
+}
+
+const newSessionHint = '上游拒绝了当前会话的历史，已停止自动压缩和续发。请在新会话中继续。';
+const rejectingHistory = new Set();
+
+function needsNewSession(sessionId) {
+  return rejectingHistory.has(sessionId) || compactionData.sessions[sessionId]?.needsNewSession === true;
+}
+
+async function stopHistoryRecovery(sessionId) {
+  if (needsNewSession(sessionId)) return;
+  // 持久化期间，迟到的确认与重试也不能再向原会话投递。
+  rejectingHistory.add(sessionId);
+  const seen = sessionAssistantCounts.get(sessionId);
+  if (seen) seen.waiting = false;
+  const run = maintenanceRuns.get(sessionId);
+  if (run) cancelMaintenancePause(sessionId, run);
+  const resume = resumingCompactions.get(sessionId);
+  if (resume) resume.cancelled = true;
+  const operation = takeBackgroundCompaction(sessionId);
+  if (operation) operation.resumeCancelled = true;
+  clearTimeout(compactionConfirmTimers.get(sessionId));
+  compactionConfirmTimers.delete(sessionId);
+  waitingRetries.get(sessionId)?.();
+  const cancel = preparingCompactions.get(sessionId);
+  if (typeof cancel === 'function') await cancel();
+  const at = Date.now();
+  try {
+    await mutateCompaction(() => {
+      const session = compactionSession(sessionId);
+      session.needsNewSession = true;
+      session.historyRejectedAt = at;
+      if (isBackgroundOperation(session.pendingCompaction?.operationId)) session.pendingCompaction = null;
+      return sessionId;
     });
-    payload = JSON.parse(result);
-  } catch (error) {
-    await recordRuntimeLog('turn-limit-archive', '归档摘要生成失败：' + toChineseError(error));
-    return null;
+  } catch (_) {
+    void recordRuntimeLog('background-compact-error', '保存历史拒绝状态失败，本次运行中停止自动恢复。');
+  } finally {
+    if (compactionData.sessions[sessionId]?.needsNewSession) rejectingHistory.delete(sessionId);
+    if (rejectingHistory.size > 512) rejectingHistory.delete(rejectingHistory.values().next().value);
   }
-  const summary = extractArchiveText(payload);
-  if (!summary || summary.length < 20) return null;
-  const folded = turnGuard.foldWithSummary(body, cfg, { key, summary: summary.slice(0, 12000) });
-  if (!folded.changed) return null;
-  await recordRuntimeLog('turn-limit-archive', '压缩后条数仍高：已用归档模型 ' + route.providerId + '/' + route.model + ' 写摘要并冻结切点（' + folded.before + '→' + folded.after + '）');
-  return { ...folded, route };
+  await reportRecovery(sessionId, 'failed', newSessionHint);
+}
+
+const backgroundCompactionSessions = new Map();
+const resumingCompactions = new Map();
+const handoffStops = new Map();
+
+async function* archiveRoutes(source, model, path, signal) {
+  const setting = source.archiveProvider ?? 'auto';
+  const automatic = setting === 'auto';
+  const originalConfig = config;
+  // 先实际请求会话模型。模型目录可能过期，也不能证明模型能成功生成摘要。
+  if (automatic) yield { cfg: source, model };
+  if (config !== originalConfig) return;
+  const protocol = /\/responses\/?$/.test(path) ? 'responses' : 'chat';
+  const others = config.providers.filter(p => p.id !== source.id && p.upstream && p.profile === source.profile &&
+    (automatic || p.id === setting) && (!p.apiType || p.apiType === 'auto' || p.apiType === protocol)).map(p => activeConfig(p.id));
+  const deferred = [];
+  for (const cfg of automatic ? [source, ...others] : others) {
+    signal.throwIfAborted();
+    if (config !== originalConfig) return;
+    const catalog = await modelCatalog.load(cfg).catch(() => null);
+    if (config !== originalConfig) return;
+    const names = new Set(catalog?.models.map(item => item.id) || []);
+    if (names.delete(model) && cfg.id !== source.id) yield { cfg, model };
+    for (const name of names) {
+      if (cfg.id === source.id || !automatic) yield { cfg, model: name };
+      else deferred.push({ cfg, model: name });
+    }
+  }
+  yield* deferred;
+}
+
+function retryArchiveError(status, text) {
+  if (historyRejected(text)) return false;
+  let error;
+  try { const data = JSON.parse(text); error = data?.error ?? data; } catch (_) { error = text; }
+  const code = String(error?.code || error?.type || '');
+  const message = typeof error === 'string' ? error : String(error?.message || '');
+  if (/content_filter|safety|policy_violation/i.test(code)) return false;
+  return [401, 402, 403, 408, 413, 429].includes(status) || status >= 500 ||
+    isTurnLimitErrorText(code + ' ' + message) || /^(?:model_(?:not_found|not_supported|unavailable|overloaded)|unsupported_model(?:_for_endpoint)?|context_length_exceeded|(?:compaction|compression|summarization|summary)_(?:failed|error|not_supported|unavailable|empty|too_short|truncated))$/i.test(code) ||
+    /(?:model|模型).{0,80}(?:not found|not available|unsupported|does not support|不存在|不可用|不支持)|(?:compress|compaction|summari[sz]ation|summary|摘要|压缩).{0,80}(?:not supported|unsupported|failed|unavailable|empty|truncated|失败|不可用|不支持|为空|截断)|failed to (?:summari[sz]e|compress)|不支持.{0,12}(?:摘要|压缩)/i.test(message);
+}
+
+function archiveFailure() {
+  const body = Buffer.from(JSON.stringify({ error: { code: 'archive_failed', message: '归档失败：可用模型均未生成完整摘要。' } }));
+  return syntheticBodyResponse({ statusCode: 502 }, body, { 'content-type': 'application/json; charset=utf-8' });
+}
+
+function hasSummary(data) {
+  if (!data || data.error || data.incomplete_details || (data.status && data.status !== 'completed')) return false;
+  const text = value => typeof value === 'string' && value.trim().length > 0;
+  const content = value => text(value) || (Array.isArray(value) && value.some(part =>
+    ['text', 'output_text'].includes(part?.type) && text(part.text)));
+  const choice = data.choices?.[0];
+  if (choice) return (!choice.finish_reason || choice.finish_reason === 'stop') && content(choice.message?.content);
+  if (data.stop_reason && !['stop_sequence', 'end_turn'].includes(data.stop_reason)) return false;
+  return text(data.output_text) || content(data.content) || (Array.isArray(data.output) && data.output.some(item =>
+    item?.type === 'message' && (!item.status || item.status === 'completed') && content(item.content)));
+}
+
+function archiveStreamResult(text) {
+  let result = null, visible = false;
+  for (const block of text.split(/\r?\n\r?\n/)) {
+    const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+    if (!data || data === '[DONE]') continue;
+    const event = JSON.parse(data);
+    if (event.error || ['response.failed', 'response.incomplete', 'error'].includes(event.type)) {
+      return { error: event.error || event.response?.error || event };
+    }
+    if (event.type === 'response.completed') result = event.response;
+    const choice = event.choices?.[0];
+    if (choice?.delta?.content?.trim() || event.delta?.text?.trim()) visible = true;
+    if (choice?.finish_reason) {
+      if (choice.finish_reason !== 'stop') return null;
+      if (visible) result = true;
+    }
+    if (event.delta?.stop_reason === 'max_tokens') return null;
+    if (event.type === 'message_stop' && visible) result = true;
+  }
+  return result;
+}
+
+async function requestArchive(req, source, body, identity, aggregate, signal) {
+  const originalConfig = config;
+  let last = null;
+  for await (const route of archiveRoutes(source, body.model, req.url.split('?')[0], signal)) {
+    signal.throwIfAborted();
+    if (config !== originalConfig) break;
+    const cfg = { ...route.cfg };
+    const target = buildTargetUrl(req.url, cfg);
+    const next = { ...body, model: route.model };
+    const bytes = Buffer.from(JSON.stringify(next));
+    const profile = PROFILES[cfg.profile] || PROFILES.codex;
+    const inbound = cfg.id === source.id ? req : { headers: {} };
+    const attempted = new Set();
+    try {
+      const primary = cfg.id === source.id && route.model === body.model;
+      cfg.token = await selectToken(cfg, next, req).catch(error => {
+        if (!primary || cfg.apiKeys.length < 2 || ![400, 503].includes(error.statusCode)) throw error;
+        return cfg.apiKeys[0].value;
+      });
+      for (;;) {
+        signal.throwIfAborted();
+        if (config !== originalConfig) break;
+        for (const key of cfg.apiKeys) if (key.value === cfg.token) attempted.add(key.id);
+        const headers = buildUpstreamHeaders(inbound, profile, cfg, identity);
+        delete headers['content-encoding'];
+        headers['content-type'] = 'application/json';
+        if (next.stream) headers.accept = 'text/event-stream';
+        const response = await passthroughRequest(req, target, headers, bytes, REQUEST_TIMEOUT, cfg, signal);
+        const status = response.statusCode;
+        // 校验整个摘要后才交给宿主，避免把失败候选的部分流混进下一份摘要。
+        const raw = await bufferErrorResponse(response, status >= 400 ? 65536 : 8 * 1024 * 1024);
+        const text = decodeBody(raw, response.headers).toString('utf8');
+        const replay = syntheticBodyResponse(response, raw, response.headers);
+        const attempt = { cfg, target, model: route.model, response: replay };
+        if (status >= 400) {
+          if (!retryArchiveError(status, text)) return attempt;
+          last = attempt;
+          if ([401, 402, 403, 429].includes(status) && cfg.apiKeys.length > 1) {
+            const key = await alternateKeyForRequest(cfg, route.model, attempted);
+            if (key) { cfg.token = key.value; continue; }
+          }
+          break;
+        }
+        const sse = String(response.headers['content-type']).includes('text/event-stream');
+        const result = sse ? archiveStreamResult(text) : JSON.parse(text);
+        if (result?.error) {
+          const error = JSON.stringify({ error: result.error });
+          const code = result.error.code || result.error.type || '';
+          const terminal = /^(?:invalid_request_error|invalid_parameter|safety|content_filter|policy_violation)$/i.test(code);
+          if (historyRejected(error) || (terminal && !retryArchiveError(400, error))) {
+            attempt.response = syntheticBodyResponse({ statusCode: 400, transport: response.transport }, Buffer.from(error), { 'content-type': 'application/json' });
+            return attempt;
+          }
+        }
+        if (status >= 200 && status < 300 && ((sse && !aggregate && result === true) || hasSummary(result))) {
+          if (sse && aggregate) {
+            const jsonHeaders = { ...response.headers, 'content-type': 'application/json; charset=utf-8' };
+            for (const key of ['transfer-encoding', 'content-encoding', 'content-length']) delete jsonHeaders[key];
+            attempt.response = syntheticBodyResponse(response, Buffer.from(JSON.stringify(result)), jsonHeaders);
+          }
+          if (profile === PROFILES.codex) rememberCodexTurnState(response, identity, cfg);
+          return attempt;
+        }
+        last = null;
+        break;
+      }
+    } catch (_) {
+      signal.throwIfAborted();
+      last = null;
+    }
+  }
+  return last || { cfg: source, target: buildTargetUrl(req.url, source), model: body.model, response: archiveFailure() };
 }
 
 const recoveryStates = new Map();
@@ -1147,6 +1446,7 @@ const preparingCompactions = new Map();
 const confirmationTimeout = 10 * 60 * 1000;
 
 function reportRecovery(sessionId, state, message) {
+  if (needsNewSession(sessionId) && message !== newSessionHint) return Promise.resolve();
   recoveryStates.delete(sessionId);
   recoveryStates.set(sessionId, { state, message, at: Date.now() });
   if (recoveryStates.size > 512) recoveryStates.delete(recoveryStates.keys().next().value);
@@ -1193,7 +1493,7 @@ async function sendRecoveryCommand(sessionId, text, operationId, providerId) {
   const compact = text === '/compress';
   const action = compact ? '压缩' : '继续';
   for (let attempt = 0; ; attempt++) {
-    if (shuttingDown || !autoProvider(providerId)?.autoCompact) return false;
+    if (shuttingDown || needsNewSession(sessionId) || handoffStops.has(sessionId) || !autoProvider(providerId)?.autoCompact) return false;
     const seen = sessionAssistantCounts.get(sessionId);
     if (seen && seen.providerId !== providerId) return false;
     if (compact && compactionData.sessions[sessionId]?.pendingCompaction?.operationId !== operationId) return false;
@@ -1201,6 +1501,7 @@ async function sendRecoveryCommand(sessionId, text, operationId, providerId) {
       // 只有明确未入队才可重发，超时不代表宿主没收到。
       return error.code === 'CHAT_UI_UNAVAILABLE' ? { accepted: false } : null;
     });
+    if (needsNewSession(sessionId)) return false;
     if (result?.accepted !== false || !operationId.startsWith('limit-') || attempt === retryDelays.length) return result?.accepted === true;
     const delay = retryDelays[attempt];
     const retry = await new Promise(resolve => {
@@ -1214,7 +1515,7 @@ async function sendRecoveryCommand(sessionId, text, operationId, providerId) {
   }
 }
 
-async function sendBackgroundCompression(sessionId, operationId, providerId, observed) {
+async function sendBackgroundCompression(sessionId, operationId, providerId, observed, handoff) {
   let message = '当前连接已关闭自动压缩，请按需手动发送 /compress。';
   try {
     if (!autoProvider(providerId)?.autoCompact) return null;
@@ -1224,7 +1525,7 @@ async function sendBackgroundCompression(sessionId, operationId, providerId, obs
     if (!await sendRecoveryCommand(sessionId, '/compress', operationId, providerId)) return null;
     message = '压缩已提交，但登记失败。请检查会话是否完成压缩。';
     const registered = await registerCompactionRun({ action: 'sent', sessionId, operationId });
-    if (!registered.acquired) return null;
+    if (!registered.acquired || needsNewSession(sessionId)) return null;
     const timer = setTimeout(() => {
       if (backgroundCompactionSessions.get(sessionId)?.id === operationId) {
         void failBackgroundCompaction(sessionId, '等待压缩确认超时，请检查会话后手动重试。');
@@ -1233,7 +1534,8 @@ async function sendBackgroundCompression(sessionId, operationId, providerId, obs
     timer.unref();
     const startedAt = compactionData.sessions[sessionId]?.pendingCompaction?.startedAt;
     // 撞限重试期间可能再次收到同轮撞限；以宿主实际接收压缩时的请求为准。
-    const operation = { id: operationId, providerId, timer, startedAt, observed: observed ?? sessionAssistantCounts.get(sessionId) };
+    // 宿主压缩后可能不再返回原交接。正文只随本次内存操作保留，不写入压缩账本。
+    const operation = { id: operationId, providerId, timer, startedAt, handoff, observed: observed ?? sessionAssistantCounts.get(sessionId) };
     backgroundCompactionSessions.set(sessionId, operation);
     scheduleSummaryCheck(sessionId, operation, 5000);
     message = null;
@@ -1282,11 +1584,12 @@ async function cancelQueuedResume(sessionId, operationId, cancelled) {
   });
 }
 
-async function maybeBackgroundNativeCompact(payload, forced = false) {
+async function maybeBackgroundNativeCompact(payload, forced = false, handoff = null) {
   const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length <= 256 ? payload.sessionId : null;
-  if (!sessionId || preparingCompactions.has(sessionId) || backgroundCompactionSessions.has(sessionId) || waitingRetries.has(sessionId)) return null;
+  if (!sessionId || needsNewSession(sessionId) || handoffStops.has(sessionId) || preparingCompactions.has(sessionId) || backgroundCompactionSessions.has(sessionId) || waitingRetries.has(sessionId)) return null;
   const seen = sessionAssistantCounts.get(sessionId);
   const providerId = forced ? payload.providerId : seen?.providerId;
+  if (seen?.run?.maintenanceCancelled || (seen?.run?.pause && !seen.run.pause.closed)) return null;
   if (forced && seen && seen.providerId !== providerId) return null;
   if (!forced && (!seen?.waiting || seen.count == null || seen.count < config.nativeCompactInterval)) return null;
   if (seen) seen.waiting = false;
@@ -1302,14 +1605,14 @@ async function maybeBackgroundNativeCompact(payload, forced = false) {
   try {
     const registered = await registerCompactionRun({ action: 'start', sessionId, operationId });
     if (!registered.acquired) return skip(registered.status === 'cooldown' ? '自动压缩冷却中，请检查上次结果或手动压缩。' : '已有压缩任务，请等待完成。');
-    if (sessionAssistantCounts.get(sessionId) !== seen || !autoProvider(providerId)?.autoCompact ||
+    if (needsNewSession(sessionId) || sessionAssistantCounts.get(sessionId) !== seen || !autoProvider(providerId)?.autoCompact ||
         (!forced && activeRunIds.has(sessionId) && activeRunIds.get(sessionId) !== payload.runId)) {
       await cancelBackgroundPreparation(sessionId, operationId, '会话或开关已变化，本次未停止会话。');
       return null;
     }
-    if (!forced) return await sendBackgroundCompression(sessionId, operationId, providerId, seen);
+    if (!forced) return await sendBackgroundCompression(sessionId, operationId, providerId, seen, handoff);
     const stopped = await hostCall('host.chat.stop', { sessionId }, 4000).catch(() => null);
-    if (stopped?.accepted !== true) {
+    if (needsNewSession(sessionId) || stopped?.accepted !== true) {
       await cancelBackgroundPreparation(sessionId, operationId, '已达轮数上限，宿主未确认停止。请手动发送 /compress。');
       return null;
     }
@@ -1513,36 +1816,182 @@ async function confirmCompactionByProxy(sessionId, observation) {
   return confirmCompaction({ sessionId, runId: null });
 }
 
-async function continueInNewSession(sessionId, operation, runId, modelId, stillCurrent = () => true) {
-  const eligible = () => {
-    const provider = autoProvider(operation.providerId);
-    return stillCurrent() && provider?.autoCompact && provider.continueInNewSession && !shuttingDown && !sessionAssistantCounts.has(sessionId);
+const retainedAssistantLimit = 45;
+
+async function exceedsRetainedLimit(sessionId, current) {
+  const ids = new Set();
+  let before;
+  while (current()) {
+    const params = { sessionId, limit: 200 };
+    if (before != null) params.before = before;
+    const page = await hostCall('host.chat.listMessages', params, 2500).catch(() => null);
+    if (page?.sessionId !== sessionId || !Array.isArray(page.messages) || typeof page.hasMore !== 'boolean') return null;
+    let oldest = Infinity;
+    for (const message of page.messages) {
+      if (!message || (message.sessionId && message.sessionId !== sessionId)) return null;
+      if (Number.isFinite(message.timestamp)) oldest = Math.min(oldest, message.timestamp);
+      if (message.role !== 'assistant' || message.isCompacted || message.isContextSummary || message.isCompactionMarker ||
+          message.isError || message.toolName || message.type === 'agent.compaction') continue;
+      if (typeof message.id !== 'string' || !message.id) return null;
+      ids.add(message.id);
+    }
+    if (ids.size > retainedAssistantLimit) return true;
+    if (!page.hasMore) return false;
+    // before 为排他毫秒游标；重读边界这一毫秒，避免同一时刻的记录被分到两页后漏算。
+    if (!Number.isSafeInteger(oldest) || (before != null && oldest + 1 >= before)) return null;
+    before = oldest + 1;
+  }
+  return null;
+}
+
+async function readHandoffTree(sessionId, call) {
+  const result = await call('host.chat.listSessions', { includeSubagents: true, limit: 200 });
+  const rows = result?.sessions;
+  // 宿主没有会话列表翻页接口，满页不能证明子代理树完整。
+  if (!Array.isArray(rows) || !rows.length || rows.length >= 200 || result.hasMore === true) return null;
+  const sessions = new Map();
+  for (const row of rows) {
+    if (!validOverlaySessionId(row?.id) || sessions.has(row.id) ||
+        (row.parentId != null && row.parentId !== '' && !validOverlaySessionId(row.parentId))) return null;
+    sessions.set(row.id, row);
+  }
+  const root = sessions.get(sessionId);
+  if (!root || root.parentId || root.subagentType) return null;
+  for (const row of sessions.values()) {
+    if (row.parentId && !sessions.has(row.parentId)) return null;
+  }
+  const tree = new Map([[sessionId, null]]);
+  for (let size = 0; size !== tree.size;) {
+    size = tree.size;
+    for (const row of sessions.values()) {
+      if (row.parentId && tree.has(row.parentId)) tree.set(row.id, row.parentId);
+    }
+  }
+  return tree;
+}
+
+async function handoffRunStates(tree, call) {
+  const states = await Promise.all([...tree.keys()].map(async sessionId => {
+    const state = await call('host.chat.getRunState', { sessionId });
+    return state?.sessionId === sessionId && typeof state.run?.running === 'boolean' ? [sessionId, state.run] : null;
+  }));
+  return states.every(Boolean) ? new Map(states) : null;
+}
+
+async function forwardHandoff(sessionId, operation, handoff, current) {
+  const failed = message => reportRecovery(sessionId, 'failed', '压缩已完成，' + message + '，请手动续接。');
+  if (handoff.text.length > 32000) return failed('交接超过 32000 字符，未创建新会话');
+  const source = await hostCall('host.chat.getSession', { sessionId }, 2500).catch(() => null);
+  const original = source?.session;
+  if (!current()) return;
+  if (original?.id !== sessionId || typeof original.providerId !== 'string' || !original.providerId.trim() ||
+      typeof original.model !== 'string' || !original.model.trim()) return failed('无法核实原会话的供应商和模型');
+  const unchanged = async () => {
+    const window = await readResumeWindow(sessionId, operation.observed, operation);
+    const record = window?.handoff;
+    return current() && record?.id === handoff.id && record.at === handoff.at && record.text === handoff.text;
   };
-  const failed = () => reportRecovery(sessionId, 'failed', '压缩已完成，未能确认摘要或新会话模型，请手动续接。');
-  if (!runId || !modelId || !Number.isFinite(operation.startedAt)) return failed();
+  if (!await unchanged()) return reportRecovery(sessionId, 'unconfirmed', '原会话有新消息或交接已变化，未自动续接。');
+  const resuming = resumingCompactions.get(sessionId);
+  const active = activeRunIds.get(sessionId);
+  if (original.parentId || original.subagentType ||
+      (active && active !== operation.observed?.run?.id && active !== operation.compactRunId && active !== resuming?.runId)) {
+    return failed('无法确认原主会话及任务归属，未创建新会话');
+  }
+  const deadline = Date.now() + 18000;
+  const call = (method, params, timeout = 1800) => {
+    const remaining = deadline - Date.now();
+    return remaining > 0 ? hostCall(method, params, Math.min(timeout, remaining)).catch(() => null) : Promise.resolve(null);
+  };
+  const tree = await readHandoffTree(sessionId, call);
+  if (!tree || !current()) return failed('无法完整核实原会话的子任务，未创建新会话');
+  if ([...tree.keys()].some(id => handoffStops.has(id))) return failed('原任务已有停止操作，未创建新会话');
+  const lease = { stopRequested: new Set() };
+  const runs = new Map([...tree.keys()].map(id => [id, { id: activeRunIds.get(id), run: maintenanceRuns.get(id) }]));
+  const stable = () => current() && !lease.changed && Date.now() < deadline && [...runs].every(([id, run]) =>
+    handoffStops.get(id) === lease && activeRunIds.get(id) === run.id && maintenanceRuns.get(id) === run.run);
+  const quiet = () => stable() && [...tree.keys()].every(id => !maintenanceRuns.get(id)?.tools.size && !maintenanceRuns.get(id)?.uncertain);
+  const idle = async () => {
+    const latest = await readHandoffTree(sessionId, call);
+    if (!latest || latest.size !== tree.size || [...tree].some(([id, parent]) => !latest.has(id) || latest.get(id) !== parent)) return false;
+    const states = await handoffRunStates(tree, call);
+    return quiet() && states && [...states.values()].every(run => !run.running);
+  };
+  for (const id of tree.keys()) handoffStops.set(id, lease);
   try {
-    const page = await hostCall('host.chat.listMessages', { sessionId, after: operation.startedAt, limit: 200 });
-    if (page?.sessionId !== sessionId || page.hasMore !== false || !Array.isArray(page.messages)) return failed();
-    const matches = page.messages.filter(message => {
-      const source = message?.payload || message?.data || message;
-      const at = message?.timestamp ?? message?.createdAt;
-      return message && (!message.sessionId || message.sessionId === sessionId) && (message.runId || source.runId) === runId
-        && (message.isContextSummary === true || message.compacted === true || message.type === 'agent.compaction')
-        && (typeof at === 'number' ? at : Date.parse(at)) > operation.startedAt;
+    const states = await handoffRunStates(tree, call);
+    if (!states || !stable() || !await unchanged() || !stable()) return failed('无法核实原任务运行状态，未创建新会话');
+    const sourceRun = states.get(sessionId);
+    const sourceRunId = sourceRun.id || sourceRun.runId;
+    if (sourceRunId && sourceRunId !== operation.observed?.run?.id && sourceRunId !== operation.compactRunId && sourceRunId !== resuming?.runId) {
+      return failed('原主会话已切换任务，未停止新任务或创建新会话');
+    }
+    for (const id of tree.keys()) {
+      const run = maintenanceRuns.get(id);
+      if (run) cancelMaintenancePause(id, run);
+      const seen = sessionAssistantCounts.get(id);
+      if (seen) seen.waiting = false;
+      waitingRetries.get(id)?.();
+      const pending = compactionData.sessions[id]?.pendingCompaction;
+      if (pending) pending.limitCancelled = true;
+      const background = takeBackgroundCompaction(id);
+      if (background) background.resumeCancelled = true;
+      if (id !== sessionId) {
+        const resume = resumingCompactions.get(id);
+        if (resume) resume.cancelled = true;
+      }
+      clearTimeout(compactionConfirmTimers.get(id));
+      compactionConfirmTimers.delete(id);
+      const preparing = preparingCompactions.get(id);
+      if (typeof preparing === 'function') await preparing();
+    }
+    await mutateCompaction(() => {
+      for (const id of tree.keys()) {
+        const pending = compactionData.sessions[id]?.pendingCompaction;
+        if (pending) compactionData.sessions[id].pendingCompaction = null;
+      }
+      return sessionId;
     });
-    if (matches.length !== 1) return failed();
-    const source = matches[0].payload || matches[0].data || matches[0];
-    const summary = source.summary ?? source.content ?? source.text;
-    if (typeof summary !== 'string' || !summary.trim() || Buffer.byteLength(summary) > 32000) return failed();
-    if (!eligible()) return;
-    const result = await hostCall('host.chat.createSession', { title: '压缩摘要接续', mode: 'build' });
-    const created = result?.session;
-    if (!created?.id || created.id === sessionId || created.providerId !== operation.providerId || created.modelId !== modelId) return failed();
-    if (!eligible()) return;
-    const sent = await hostCall('host.chat.sendMessage', { sessionId: created.id, text: summary });
-    if (sent?.accepted !== true) return failed();
-    await reportRecovery(sessionId, 'continued', '压缩已完成，摘要已发送到同模型的新会话。');
-  } catch (_) { return failed(); }
+    const stopped = await Promise.all([...states].filter(([, run]) => run.running).map(async ([id]) => {
+      if (!stable() || !await unchanged() || !stable()) return false;
+      // 结束事件可能晚于等待回执，停止标记须保留至本轮交接结束。
+      lease.stopRequested.add(id);
+      const accepted = await call('host.chat.stop', { sessionId: id }, 2500);
+      if (!stable() || accepted?.sessionId !== id || accepted.accepted !== true) return false;
+      const result = await call('host.chat.waitForRun', { sessionId: id, timeoutMs: 2000 }, 2500);
+      return stable() && result?.timedOut === false && result.run?.running === false &&
+        (result.sessionId === undefined || result.sessionId === id);
+    }));
+    if (stopped.some(ok => !ok) || !await idle() || !await unchanged() || !quiet()) {
+      return failed('未确认原主会话和全部子任务已停止，未创建新会话');
+    }
+    const created = await call('host.chat.createSession', {
+      title: '聚流任务续接', mode: original.mode === 'plan' ? 'plan' : 'build',
+    });
+    if (!stable()) return;
+    const target = created?.session;
+    if (typeof target?.id !== 'string' || !target.id.trim() || target.id === sessionId) return failed('未能创建独立的新会话');
+    if (target.providerId !== original.providerId || target.model !== original.model) return failed('新会话的供应商或模型不匹配');
+    const [from, to, page] = await Promise.all([
+      call('host.chat.getSession', { sessionId }),
+      call('host.chat.getSession', { sessionId: target.id }),
+      call('host.chat.listMessages', { sessionId: target.id, limit: 1 }),
+    ]);
+    if (!stable()) return;
+    if (from?.session?.id !== sessionId || to?.session?.id !== target.id ||
+        ![from.session, to.session].every(s => s.providerId === original.providerId && s.model === original.model)) {
+      return failed('无法确认两边的供应商和模型仍相同');
+    }
+    if (page?.sessionId !== target.id || page.hasMore !== false || !Array.isArray(page.messages) || page.messages.length ||
+        !await idle() || !await unchanged() || !quiet() || activeRunIds.has(target.id) || sessionAssistantCounts.has(target.id)) {
+      return reportRecovery(sessionId, 'unconfirmed', '会话已有新消息、原任务未停稳或交接已变化，未自动续接。');
+    }
+    const sent = await call('host.chat.sendMessage', { sessionId: target.id, text: handoff.text });
+    if (sent?.accepted !== true || sent.sessionId !== target.id) return failed('宿主未确认接收新会话交接');
+    await reportRecovery(sessionId, 'continued', '原主会话和子任务已停止，完整交接已提交到同供应商、同模型的新会话。');
+  } finally {
+    for (const id of tree.keys()) if (handoffStops.get(id) === lease) handoffStops.delete(id);
+  }
 }
 
 async function confirmCompaction(payload, verified = null, manual = null) {
@@ -1550,6 +1999,7 @@ async function confirmCompaction(payload, verified = null, manual = null) {
   const seen = sessionAssistantCounts.get(sessionId);
   const prior = backgroundCompactionSessions.get(sessionId);
   if (verified && prior !== verified) return false;
+  if (prior?.compactRunId && prior.compactRunId !== prior.observed?.run?.id && payload.runId && payload.runId !== prior.compactRunId) return false;
   if (!verified && prior?.id.startsWith('handoff-') && (!payload.runId || payload.runId === prior.observed?.run?.id)) {
     return verifyCompactionSummary(sessionId, prior);
   }
@@ -1576,20 +2026,16 @@ async function confirmCompaction(payload, verified = null, manual = null) {
   const superseded = queuedLimit ? pending.limitSuperseded || (seen && seen.limitedOperation !== pending.operationId) :
     operation?.observed && operation.observed !== seen;
   if (!superseded && sessionAssistantCounts.get(sessionId) === seen) sessionAssistantCounts.delete(sessionId);
-  if (!superseded) {
-    postCompactionChecks.add(sessionId);
-    if (postCompactionChecks.size > 512) postCompactionChecks.delete(postCompactionChecks.values().next().value);
-  }
   if (queuedLimit) {
     recoveryStates.delete(sessionId);
     publishCompactionStatus(sessionId);
     await configLoad();
-    const eligible = () => !pending.limitCancelled && !superseded && !shuttingDown &&
+    const eligible = () => !needsNewSession(sessionId) && !pending.limitCancelled && !superseded && !shuttingDown &&
       !sessionAssistantCounts.has(sessionId) && autoProvider(pending.providerId)?.autoCompact &&
       Date.now() - pending.startedAt < confirmationTimeout;
     if (!eligible()) return false;
     const active = activeRunIds.get(sessionId);
-    const safe = await canResumeSession(sessionId, { at: pending.limitAt, run: seen?.run });
+    const safe = await readResumeWindow(sessionId, { at: pending.limitAt, run: seen?.run });
     if (!eligible() || active !== activeRunIds.get(sessionId)) return false;
     if (!safe) {
       void reportRecovery(sessionId, 'unconfirmed', '压缩已完成，有新消息或无法确认状态，未自动继续。');
@@ -1606,8 +2052,8 @@ async function confirmCompaction(payload, verified = null, manual = null) {
   }
   const active = activeRunIds.get(sessionId);
   const forced = operation.id.startsWith('limit-');
-  const newSession = !forced && autoProvider(operation.providerId)?.continueInNewSession;
-  const current = () => !shuttingDown && !operation.resumeCancelled && !sessionAssistantCounts.has(sessionId) &&
+  const resuming = { runId: payload.runId || operation.compactRunId || active, cancelled: false };
+  const current = () => !needsNewSession(sessionId) && !shuttingDown && !manuallyStopped && !resuming.cancelled && !operation.resumeCancelled && !sessionAssistantCounts.has(sessionId) &&
     activeRunIds.get(sessionId) === active && autoProvider(operation.providerId)?.autoCompact &&
     pending?.operationId === operation.id && pending.delivery === 'sent' && Date.now() - pending.startedAt < confirmationTimeout;
   if (!current()) {
@@ -1615,30 +2061,35 @@ async function confirmCompaction(payload, verified = null, manual = null) {
     publishCompactionStatus(sessionId);
     return false;
   }
+  resumingCompactions.set(sessionId, resuming);
   void reportRecovery(sessionId, 'resuming', '压缩已确认，正在检查是否已有新的任务。');
-  if (!newSession || !operation.id.startsWith('bg-')) {
+  try {
     const source = forced ? { at: pending.startedAt, run: seen?.run } : operation.observed;
-    const safe = source && await canResumeSession(sessionId, source);
-    if (!current() || !safe) {
-      if (current()) {
-        void reportRecovery(sessionId, 'unconfirmed', '压缩已完成，有新消息或无法确认状态，未自动继续。');
-      } else if (recoveryStates.get(sessionId)?.state === 'resuming') {
-        recoveryStates.delete(sessionId);
-        publishCompactionStatus(sessionId);
+    const window = source && await readResumeWindow(sessionId, source, forced ? null : operation);
+    if (!window || !current()) return false;
+    if (window.handoff) {
+      const overLimit = await exceedsRetainedLimit(sessionId, current);
+      if (overLimit === null || !current()) return false;
+      if (overLimit) {
+        await forwardHandoff(sessionId, operation, window.handoff, current);
+        return false;
       }
+      if (!await readResumeWindow(sessionId, source, operation) || !current()) return false;
+    }
+    if (!await sendRecoveryCommand(sessionId, '继续', operation.id, operation.providerId)) {
+      reportRecovery(sessionId, 'failed', '压缩已完成，宿主未确认续接，请手动发送「继续」。');
       return false;
     }
+    reportRecovery(sessionId, 'continued', '压缩已完成，已发送「继续」。');
+    return true;
+  } finally {
+    if (resumingCompactions.get(sessionId) === resuming) {
+      resumingCompactions.delete(sessionId);
+      if (recoveryStates.get(sessionId)?.state === 'resuming') {
+        void reportRecovery(sessionId, 'unconfirmed', '压缩已完成，会话已变化或无法确认状态，未自动继续。');
+      }
+    }
   }
-  if (newSession) {
-    await continueInNewSession(sessionId, operation, payload.runId, seen?.modelId, current);
-    return false;
-  }
-  if (!await sendRecoveryCommand(sessionId, '继续', operation.id, operation.providerId)) {
-    reportRecovery(sessionId, 'failed', '压缩已完成，宿主未确认续接，请手动发送「继续」。');
-    return false;
-  }
-  reportRecovery(sessionId, 'continued', '压缩已完成，已发送「继续」。');
-  return true;
 }
 
 function registerCompactionRun(args) {
@@ -1655,6 +2106,10 @@ function registerCompactionRun(args) {
     const session = compactionSession(args.sessionId);
     const pending = session.pendingCompaction;
     if (args.action === 'start') {
+      if (isBackgroundOperation(args.operationId) && needsNewSession(args.sessionId)) {
+        result = { ok: true, acquired: false, status: 'needs_new_session' };
+        return args.sessionId;
+      }
       if (isBackgroundOperation(args.operationId) && (Date.now() < session.compactionGraceUntil || Date.now() - session.lastBackgroundCompactAt < 120000)) {
         result = { ok: true, acquired: false, status: 'cooldown' };
         return args.sessionId;
@@ -1755,19 +2210,8 @@ const DEFAULT_CONFIG = {
   authPass: '',
   authHeader: 'x-api-key',
   providerApiKey: '',
-  compactEnabled: false,
   nativeCompactInterval: 90,
   nativeCompactBackground: true,
-  compactMaxTurns: 85,
-  compactKeepTail: 70,
-  assistantTurnLimit: 96,
-  assistantKeepTail: 30,
-  compactHandoff: '',
-  toolOutputTrim: true,
-  toolOutputTrimChars: 6000,
-  toolOutputKeepRecent: 15,
-  contextHint: true,
-  contextHintInterval: 10,
   removeHeaders: ['host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding'],
 };
 
@@ -2446,41 +2890,6 @@ function readRequestBody(req) {
       reject(error);
     });
   });
-}
-
-const CONTEXT_HINT_START = '[反代上下文接续规则]';
-
-function contextHint(cfg) {
-  const raw = Number(cfg.contextHintInterval);
-  const interval = Number.isInteger(raw) && raw >= 3 && raw <= 100 ? raw : 10;
-  return CONTEXT_HINT_START + '\n'
-    + '本会话的历史会被压缩：只保留最近 ' + cfg.compactKeepTail + ' 条，更早的部分只保留内置摘录。\n'
-    + '为保证压缩后仍能接续：\n'
-    + '1. 每 ' + interval + ' 轮左右、或每完成一个阶段性任务，用 3-5 行写下：当前目标、已定决策及理由、改动过的文件路径、未完成事项。\n'
-    + '2. 总结写在回复正文里，不要只放在工具调用或内部思考中。\n'
-    + '3. 必须长期保留的约束、版本号、关键命令，在总结中重复一次。\n'
-    + '4. 不要把关键结论只留在早期历史里。';
-}
-
-// 转发前把接续规则追加到系统提示；已经带过标记的请求不重复追加。
-function injectContextHint(body, cfg, url) {
-  if (cfg.contextHint === false || cfg.compactEnabled !== true) return false;
-  if (!body || typeof body !== 'object') return false;
-  const path = String(url || '').split('?')[0];
-  const hint = contextHint(cfg);
-  if (/\/responses\/?$/.test(path)) {
-    if (typeof body.instructions === 'string' && body.instructions.includes(CONTEXT_HINT_START)) return false;
-    body.instructions = body.instructions ? body.instructions + '\n\n' + hint : hint;
-    return true;
-  }
-  if (/\/chat\/completions\/?$/.test(path) && Array.isArray(body.messages)) {
-    const system = body.messages.find((message) => message && message.role === 'system');
-    if (!system || typeof system.content !== 'string') return false;
-    if (system.content.includes(CONTEXT_HINT_START)) return false;
-    system.content = system.content + '\n\n' + hint;
-    return true;
-  }
-  return false;
 }
 
 function shouldRewrite(reqUrl, cfg) {
@@ -3464,7 +3873,8 @@ async function handle(req, res) {
     finishForwarding();
     if (!telemetryIdPromise || telemetryFinalized) return;
     telemetryFinalized = true;
-    if (compactionRequestSessionId && outcome !== 'success') {
+    if (compactionRequestSessionId && outcome !== 'success' &&
+        compactionObservation?.operationId === backgroundCompactionSessions.get(compactionRequestSessionId)?.id) {
       const reason = upstreamStatus >= 400 ? `上游返回 ${upstreamStatus}` : '响应中断或未完成';
       void failBackgroundCompaction(compactionRequestSessionId, `自动压缩失败：${reason}，请检查会话后重试。`);
     }
@@ -3597,61 +4007,22 @@ async function handle(req, res) {
     }
     // 归一化会移除 system 等字段，路由、统计和撞限恢复必须复用同一次判定。
     const compactionRequest = compactionRequestKind(parsedBody);
-    if (!explicitProvider && compactionRequest) {
-      const archiveRoute = await pickArchiveRoute(cfg, parsedBody.model).catch(() => null);
-      if (archiveRoute) {
-        const archiveCfg = activeConfig(archiveRoute.providerId);
-        if (archiveCfg && archiveCfg.upstream) {
-          const routeChanged = archiveCfg.id !== cfg.id || parsedBody.model !== archiveRoute.model;
-          if (archiveCfg.id !== cfg.id) {
-            cfg = archiveCfg;
-            profile = PROFILES[cfg.profile] || PROFILES.codex;
-            record.providerId = cfg.id;
-            target = buildTargetUrl(req.url, cfg);
-            record.target = target.origin + target.pathname;
-          }
-          if (parsedBody.model !== archiveRoute.model) parsedBody.model = archiveRoute.model;
-          if (routeChanged) {
-            if (profile === PROFILES.codex) codexId = codexIdentityFor(req.headers, parsedBody);
-            bodyBuf = Buffer.from(JSON.stringify(parsedBody), 'utf8');
-            headers = buildUpstreamHeaders(req, profile, cfg, codexId);
-            headers['content-type'] = 'application/json';
-            delete headers['content-encoding'];
-            headers['content-length'] = String(bodyBuf.length);
-            record.compactionArchiveRoute = archiveCfg.id + '/' + archiveRoute.model;
-          }
-        }
-      }
-    }
+    // 服务端续接标记可能在格式归一化时移除，不能把部分历史转交给其他模型。
+    const partialHistory = !!(parsedBody?.previous_response_id || parsedBody?.conversation ||
+      (Array.isArray(parsedBody?.input) && parsedBody.input.some(item => item?.type === 'item_reference')));
+    const archive = compactionRequest && req.method === 'POST' && !explicitProvider && cfg.archiveProvider !== '' &&
+      typeof parsedBody.model === 'string' && parsedBody.model && !partialHistory &&
+      /\/(responses|chat\/completions|messages)\/?$/.test(req.url.split('?')[0]);
     if (requestedModelId === null) requestedModelId = parsedBody && typeof parsedBody.model === 'string' && parsedBody.model ? parsedBody.model : null;
-    try {
-    } catch (_) {}
-    cfg.token = await selectToken(cfg, parsedBody, req);
-    cfg.tokenId = cfg.token ? cfg.apiKeys.find((key) => key.value === cfg.token)?.id || null : null;
+    if (!archive) {
+      cfg.token = await selectToken(cfg, parsedBody, req);
+      cfg.tokenId = cfg.token ? cfg.apiKeys.find((key) => key.value === cfg.token)?.id || null : null;
+    }
     const rewritten = shouldRewrite(req.url, cfg) && parsedBody;
     headers = buildUpstreamHeaders(req, profile, cfg, codexId);
     if (rewritten) { delete headers['content-encoding']; headers['content-type'] = 'application/json'; }
-    if (parsedBody && typeof parsedBody === 'object') {
-      const applied = compact.applyToBody(parsedBody, cfg, req.url);
-      if (applied.folded || applied.trimmed) {
-        bodyBuf = Buffer.from(JSON.stringify(parsedBody), 'utf8');
-        headers['content-type'] = 'application/json';
-        delete headers['content-encoding'];
-        headers['content-length'] = String(bodyBuf.length);
-        if (applied.folded) {
-          stats.compacted = (stats.compacted || 0) + 1;
-          stats.lastCompact = { before: applied.before, after: applied.after };
-          record.compacted = applied.before + '->' + applied.after;
-        }
-        if (applied.trimmed) { record.trimmed = true; stats.trimmed = (stats.trimmed || 0) + 1; }
-      } else if (applied.skipped) {
-        record.compactSkipped = applied.skipped;
-      }
-    }
-    // 格式归一化可能移除服务端续接标记，必须先判定这是不是完整历史。
-    const partialHistory = !!(parsedBody?.previous_response_id || parsedBody?.conversation ||
-      (Array.isArray(parsedBody?.input) && parsedBody.input.some(item => item?.type === 'item_reference')));
     const originalSessionId = resolveSessionId(req.headers, parsedBody);
+    if (originalSessionId && !compactionLoaded) await loadCompactionData().catch(() => {});
     let codexBodyDirty = false;
     let hostCompactionAggregate = false;
     if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
@@ -3661,7 +4032,6 @@ async function handle(req, res) {
         codexId.subagent = 'compact';
         headers['x-openai-subagent'] = 'compact';
       }
-      const rawAssistantCount = turnGuard.countAssistantTurns(parsedBody.input);
       const guardSessionId = originalSessionId;
       if (compactionRequest && guardSessionId) {
         compactionRequestSessionId = guardSessionId;
@@ -3671,21 +4041,6 @@ async function handle(req, res) {
         if (operation?.id.startsWith('handoff-') && operation.observed === seen && operation.id === compactionObservation.operationId) {
           operation.compactRunId = activeRunIds.get(guardSessionId);
         }
-      }
-      if (!compactionRequest && !partialHistory && cfg.autoCompact) {
-        const foldKey = codexId.key && codexId.key !== 'anonymous' ? codexId.key : null;
-        if (guardSessionId && foldKey && postCompactionChecks.has(guardSessionId)) {
-          postCompactionChecks.delete(guardSessionId);
-          if (cfg.archiveProvider !== '' && rawAssistantCount >= config.nativeCompactInterval && rawAssistantCount > cfg.assistantKeepTail) {
-            const archived = await archiveAfterCompaction(parsedBody, cfg, foldKey).catch(() => null);
-            if (archived && archived.changed) {
-              codexBodyDirty = true;
-              record.assistantGuard = { before: archived.before, after: archived.after, limit: archived.limit, keepTail: archived.keepTail, archive: true };
-              stats.compacted = (stats.compacted || 0) + 1;
-            }
-          }
-        }
-        if (!codexBodyDirty && foldKey && turnGuard.applyToBody(parsedBody, cfg, { key: foldKey, reuseOnly: true }).changed) codexBodyDirty = true;
       }
       const inboundWantsStream = parsedBody.stream === true;
       const normalized = codexBody.normalizeCodexResponsesBody(parsedBody, codexId, cfg);
@@ -3698,12 +4053,11 @@ async function handle(req, res) {
       && parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
       && (!Object.hasOwn(parsedBody, 'instructions') || parsedBody.instructions === '');
     if (shouldInjectCodexInstructions) parsedBody.instructions = "You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user's computer.";
-    const contextHintInjected = parsedBody && typeof parsedBody === 'object' && injectContextHint(parsedBody, cfg, req.url);
     if (res.destroyed) { notForwarded(); return; }
     const path = req.url.split('?')[0];
     if (req.method === 'POST' && originalSessionId && parsedBody && /\/(responses|chat\/completions|messages)\/?$/.test(path) && !compactionRequest) {
       const active = maintenanceRuns.get(originalSessionId);
-      if (active?.stopAccepted && !active.finished && sessionAssistantCounts.get(originalSessionId)?.waiting) {
+      if ((active?.pause && !active.pause.closed) || (active?.stopAccepted && !active.finished && sessionAssistantCounts.get(originalSessionId)?.waiting)) {
         notForwarded();
         res.writeHead(409, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ error: { type: 'maintenance_pause', message: '正在等待本轮暂停确认。' } }));
@@ -3721,7 +4075,7 @@ async function handle(req, res) {
       }
       if (action === 'hint') codexBodyDirty = true;
     }
-    if (codexBodyDirty || shouldInjectCodexInstructions || contextHintInjected) {
+    if (codexBodyDirty || shouldInjectCodexInstructions) {
       bodyBuf = Buffer.from(JSON.stringify(parsedBody), 'utf8');
       headers['content-type'] = 'application/json';
       delete headers['content-encoding'];
@@ -3730,7 +4084,25 @@ async function handle(req, res) {
     if (res.destroyed) { notForwarded(); return; }
     const isStream = !!(parsedBody && parsedBody.stream);
     let streamCompatibilityUpgrade = false;
-    // 所有 profile/请求体改写完成后，这才是实际发往上游的模型；仅作响应缺失时的后备。
+    upstreamAttemptStarted = true;
+    stats.forwardingAttempts++;
+    stats.inFlight++;
+    res.once('close', finishForwarding);
+    publishStatus();
+    let upstreamRes;
+    if (archive) {
+      const attempt = await requestArchive(req, cfg, parsedBody, codexId, hostCompactionAggregate, abortController.signal);
+      if (attempt.cfg.id !== cfg.id || attempt.model !== parsedBody.model) {
+        record.compactionArchiveRoute = attempt.cfg.id + '/' + attempt.model;
+      }
+      cfg = attempt.cfg;
+      target = attempt.target;
+      upstreamRes = attempt.response;
+      record.providerId = cfg.id;
+      record.target = target.origin + target.pathname;
+      parsedBody.model = attempt.model;
+    }
+    // 最终选定的模型仅作响应缺失时的后备。
     const upstreamModelId = parsedBody && typeof parsedBody.model === 'string' && parsedBody.model ? parsedBody.model : null;
     mappedModelId = upstreamModelId && upstreamModelId !== requestedModelId ? upstreamModelId : null;
     record.profile = cfg.profile;
@@ -3749,20 +4121,15 @@ async function handle(req, res) {
       endpoint: String(req.url || '').split('?')[0],
       inboundProtocol: 'http/' + req.httpVersion,
       requestedStream: !!parsedBody?.stream,
-      ...(record.compacted !== undefined ? { compacted: true } : {}),
-      ...(record.trimmed !== undefined ? { trimmed: record.trimmed === true } : {}),
     }).catch(() => null);
-    upstreamAttemptStarted = true;
-    stats.forwardingAttempts++;
-    stats.inFlight++;
-    res.once('close', finishForwarding);
-    publishStatus();
-    let upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg, abortController.signal);
-    if (profile === PROFILES.codex) rememberCodexTurnState(upstreamRes, codexId, cfg);
+    if (!archive) {
+      upstreamRes = await passthroughRequest(req, target, headers, bodyBuf, isStream ? 600000 : 0, cfg, abortController.signal);
+      if (profile === PROFILES.codex) rememberCodexTurnState(upstreamRes, codexId, cfg);
+    }
     const upstreamProtocol = telemetryProtocolFor(target, cfg);
     let responseContentType = String(upstreamRes.headers['content-type'] || '');
     const failoverStatuses = new Set([401, 402, 403, 429]);
-    if (failoverStatuses.has(upstreamRes.statusCode) && !isContinuationRequest(parsedBody, req.url)
+    if (!archive && failoverStatuses.has(upstreamRes.statusCode) && !isContinuationRequest(parsedBody, req.url)
       && cfg.apiKeys.length > 1 && typeof parsedBody?.model === 'string') {
       const attempted = new Set(cfg.tokenId ? [cfg.tokenId] : []);
       const failovers = [];
@@ -3796,7 +4163,7 @@ async function handle(req, res) {
       }
       if (failovers.length) record.keyFailovers = failovers;
     }
-    if (hostCompactionAggregate && upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300
+    if (!archive && hostCompactionAggregate && upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300
       && responseContentType.includes('text/event-stream')) {
       try {
         const aggregated = await aggregateResponsesSse(upstreamRes);
@@ -3813,12 +4180,12 @@ async function handle(req, res) {
         responseContentType = 'application/json; charset=utf-8';
       }
     }
-    if (upstreamRes.statusCode === 400 && !isStream && parsedBody && typeof parsedBody === 'object'
+    if (!archive && upstreamRes.statusCode === 400 && !isStream && parsedBody && typeof parsedBody === 'object'
       && /(^|\/)responses\/?$/.test(String(req.url || '').split('?')[0])) {
       const originalHeaders = { ...(upstreamRes.headers || {}) };
       try {
         const originalBody = await bufferErrorResponse(upstreamRes);
-        if (streamRequired(originalBody)) {
+        if (streamRequired(originalBody) && !historyRejected(originalBody.toString('utf8'))) {
           const retryBody = Buffer.from(JSON.stringify({ ...parsedBody, stream: true }), 'utf8');
           const retryHeaders = buildUpstreamHeaders(req, profile, cfg, codexId);
           retryHeaders['content-type'] = 'application/json';
@@ -3859,7 +4226,13 @@ async function handle(req, res) {
       if (turnLimitBody) {
         let turnLimitText = '';
         try { turnLimitText = decodeBody(turnLimitBody, upstreamRes.headers).toString('utf8'); } catch (_) { turnLimitText = turnLimitBody.toString('utf8'); }
-        if (isTurnLimitErrorText(turnLimitText)) {
+        if (upstreamRes.statusCode === 400 && historyRejected(turnLimitText)) {
+          const latest = originalSessionId && sessionAssistantCounts.get(originalSessionId);
+          const currentRequest = requestObservation && latest === requestObservation && requestObservation.run === maintenanceRuns.get(originalSessionId);
+          const currentCompression = compactionObservation && latest === compactionObservation.seen &&
+            compactionObservation.operationId === compactionData.sessions[originalSessionId]?.pendingCompaction?.operationId;
+          if (currentRequest || currentCompression) await stopHistoryRecovery(originalSessionId);
+        } else if (isTurnLimitErrorText(turnLimitText)) {
           record.turnLimitError = true;
           const turnLimitSession = originalSessionId;
           const blocked = compactionRequest ? '压缩请求不能递归恢复' : !turnLimitSession ? '会话标识缺失或冲突' :
@@ -3986,7 +4359,7 @@ async function handle(req, res) {
           // 无会话头的分块只能触发复查；必须由失败会话自身的新摘要证明成功。
           const id = originalSessionId || overlaySessionId;
           const failure = recoveryStates.get(id);
-          if (failure?.state === 'failed' && failure.at <= startedAt && !checkingFailedSessions.has(failure) &&
+          if (!needsNewSession(id) && failure?.state === 'failed' && failure.at <= startedAt && !checkingFailedSessions.has(failure) &&
               !compactionData.sessions[id]?.pendingCompaction) {
             checkingFailedSessions.add(failure);
             checkManualSummary(id, { failure, observed: sessionAssistantCounts.get(id) }, startedAt);
@@ -4376,8 +4749,14 @@ const handlers = {
   'hooks.compactionRunFinished': async (payload) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { logs: ['压缩观测：忽略无效 run.finished 事件'] };
     const { sessionId, runId, status } = payload;
+    const cancelled = status === 'cancelled' || status === 'canceled';
+    const resuming = resumingCompactions.get(sessionId);
+    if (cancelled && resuming && runId && runId === resuming.runId && !handoffStops.get(sessionId)?.stopRequested.has(sessionId)) resuming.cancelled = true;
     const run = maintenanceRuns.get(sessionId);
-    if (run && run.id === runId) run.finished = true;
+    if (run && run.id === runId) {
+      run.finished = true;
+      run.finishedStatus = status;
+    }
     observeOverlayRun(payload, false);
     const seen = sessionAssistantCounts.get(sessionId);
     await countTurnEvent(payload);
@@ -4387,7 +4766,6 @@ const handlers = {
         ['cancelled', 'canceled', 'error'].includes(status) && !compactionData.sessions[sessionId]?.pendingCompaction) {
       void replyManualCompression(sessionId, manualId, 'interrupted');
     }
-    const cancelled = status === 'cancelled' || status === 'canceled';
     const operation = backgroundCompactionSessions.get(sessionId);
     const cancelledCompression = cancelled && operation && !operation.id.startsWith('limit-');
     // 压缩轮通常不计入普通任务，但用户取消时必须撤销它的续接登记。
@@ -4395,8 +4773,48 @@ const handlers = {
         sessionAssistantCounts.get(sessionId) !== seen || (!cancelledCompression && isCompactionWork(compactionData.sessions[sessionId], payload))) {
       return { logs: ['压缩观测：忽略重复或非当前任务的结束事件'] };
     }
+    if (run && run.id === runId && !run.pause && !run.stopAttempted && run.handoff?.deadline && !run.maintenanceCancelled) {
+      if (status === 'success') {
+        if (run.handoff.closed) {
+          run.handoff.closed = false;
+          run.handoff.deadline = Date.now() + maintenanceWaitTimeout;
+        }
+        run.handoff.finishedStatus = status;
+        scheduleMaintenanceHandoff(sessionId, run);
+      } else cancelMaintenancePause(sessionId, run);
+      return { logs: ['压缩观测：原任务已结束，等待交接与空闲核验后压缩'] };
+    }
+    if (run?.pause && run.id === runId) {
+      const pause = run.pause;
+      if (!pause.closed) {
+        if ((status !== 'success' && !pause.stopRequested) || !['success', 'cancelled', 'canceled', 'error'].includes(status)) {
+          failMaintenancePause(sessionId, run, '原任务已取消或失败，未自动发送压缩命令。');
+        } else {
+          pause.finishedStatus = status;
+          await checkMaintenancePause(sessionId, run);
+        }
+      }
+      return { logs: ['压缩观测：已记录原任务结束，确认会话空闲后压缩'] };
+    }
     const handoff = run && run.id === runId && seen?.run === run && seen.waiting && seen.handoff && !run.tools.size && !run.uncertain;
     const stopped = cancelled && handoff && seen.stop && await seen.stop;
+    if (stopped && !run.pause) {
+      clearTimeout(run.handoff?.timer);
+      if (run.handoff) run.handoff.closed = true;
+      const pause = {
+        record: { empty: true }, natural: true, legacy: true, attempts: 1,
+        accepted: true, stopRequested: true, finishedStatus: status, deadline: run.stopRequestedAt + 15000,
+      };
+      run.pause = pause;
+      pause.timeout = setTimeout(() => {
+        if (maintenanceRuns.get(sessionId) === run && !pause.closed) {
+          failMaintenancePause(sessionId, run, '未确认原任务已停止，未发送压缩命令，请检查后手动压缩。');
+        }
+      }, Math.max(0, pause.deadline - Date.now()));
+      pause.timeout.unref();
+      await checkMaintenancePause(sessionId, run);
+      return { logs: ['压缩观测：已收到停止结束事件，核验会话空闲后压缩'] };
+    }
     if (cancelled && !stopped) {
       waitingRetries.get(sessionId)?.();
       if (seen) seen.waiting = false;
@@ -4433,6 +4851,12 @@ const handlers = {
   },
   'hooks.compactionRequestFinished': async (payload) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { logs: ['统计观测：忽略无效 request.finished 事件'] };
+    const run = maintenanceRuns.get(payload.sessionId);
+    // 先登记回查，再异步写统计；结束事件可能在统计写入期间到达。
+    if (run && run.id === payload.runId && ['success', 'completed'].includes(payload.status)) {
+      if (run.finishedStatus === 'success' && run.handoff) run.handoff.finishedStatus = 'success';
+      scheduleMaintenanceHandoff(payload.sessionId, run);
+    }
     await countRequestEvent(payload);
     return { logs: ['统计观测：已记录一次模型请求'] };
   },
@@ -4445,15 +4869,22 @@ const handlers = {
   'hooks.boot': async (payload = {}) => {
     try {
       const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length > 0 && payload.sessionId.length <= 256 ? payload.sessionId : null;
+      if (sessionId && payload.scope === 'subagent' && typeof payload.runId === 'string' && payload.runId &&
+          payload.runId.length <= 256 && !handoffStops.has(sessionId)) {
+        // 启动事件未公开可靠父关系，新增子代理出现时撤销在途交接。
+        for (const lease of new Set(handoffStops.values())) lease.changed = true;
+      }
       if (sessionId) observeOverlayRun(payload, true);
       if (sessionId && payload.scope !== 'subagent') followOverlaySession(sessionId);
       if (sessionId && typeof payload.runId === 'string' && payload.runId && activeRunIds.get(sessionId) !== payload.runId) {
+        clearMaintenanceTimers(maintenanceRuns.get(sessionId));
         activeRunIds.delete(sessionId);
         activeRunIds.set(sessionId, payload.runId);
         maintenanceRuns.set(sessionId, { id: payload.runId, tools: new Set(), completedTools: 0 });
         if (activeRunIds.size > 512) {
           const oldest = activeRunIds.keys().next().value;
           activeRunIds.delete(oldest);
+          clearMaintenanceTimers(maintenanceRuns.get(oldest));
           maintenanceRuns.delete(oldest);
         }
         const seen = sessionAssistantCounts.get(sessionId);
@@ -4484,6 +4915,7 @@ const handlers = {
   'hooks.stop': async () => {
     markOverlayClosed();
     shuttingDown = true;
+    for (const run of maintenanceRuns.values()) clearMaintenanceTimers(run);
     clearTimeout(recoveryTimer);
     recoveryTimer = null;
     if (startPromise) await startPromise.catch(() => {});
@@ -4517,6 +4949,7 @@ const handlers = {
   },
   'tools.stop': async () => {
     manuallyStopped = true;
+    for (const run of maintenanceRuns.values()) clearMaintenanceTimers(run);
     if (startPromise) await startPromise.catch(() => {});
     const r = await stopServer();
     return { ok: true, ...r };
@@ -4539,7 +4972,7 @@ const handlers = {
   'tools.config': async (args) => {
     await configLoad();
     const next = JSON.parse(JSON.stringify(config));
-    const keys = ['port', 'host', 'autoStart', 'authEnabled', 'authMode', 'authToken', 'authUser', 'authPass', 'authHeader', 'providerApiKey', 'defaultProviderId', 'compactEnabled', 'nativeCompactInterval', 'nativeCompactBackground', 'compactMaxTurns', 'compactKeepTail', 'assistantTurnLimit', 'assistantKeepTail', 'compactHandoff', 'toolOutputTrim', 'toolOutputTrimChars', 'toolOutputKeepRecent', 'contextHint', 'contextHintInterval'];
+    const keys = ['port', 'host', 'autoStart', 'authEnabled', 'authMode', 'authToken', 'authUser', 'authPass', 'authHeader', 'providerApiKey', 'defaultProviderId', 'nativeCompactInterval', 'nativeCompactBackground'];
     for (const key of keys) {
       if (args[key] === undefined || args[key] === null) continue;
       if (['authToken', 'authPass', 'providerApiKey'].includes(key) && args[key] === '****') continue;
@@ -4565,26 +4998,8 @@ const handlers = {
     if (next.providers.length && !next.providers.some((p) => p.id === next.defaultProviderId)) throw new Error('默认供应商不存在');
     if (!next.providers.length) next.defaultProviderId = '';
     if (next.authEnabled && !(next.authMode === 'basic' ? next.authUser && next.authPass : next.authToken)) throw new Error('启用鉴权需要填写凭据');
-    if (typeof next.compactEnabled !== 'boolean') throw new Error('compactEnabled 必须为布尔值');
     if (!Number.isInteger(next.nativeCompactInterval) || next.nativeCompactInterval < 1 || next.nativeCompactInterval > 1000) throw new Error('原生压缩轮数阈值必须是 1 到 1000 的整数');
     if (typeof next.nativeCompactBackground !== 'boolean') throw new Error('nativeCompactBackground 必须为布尔值');
-    next.compactMaxTurns = Number(next.compactMaxTurns);
-    next.compactKeepTail = Number(next.compactKeepTail);
-    if (!Number.isInteger(next.compactMaxTurns) || next.compactMaxTurns < 11 || next.compactMaxTurns > 99) throw new Error('压缩触发条数必须是 11 到 99 的整数');
-    if (!Number.isInteger(next.compactKeepTail) || next.compactKeepTail < 6 || next.compactKeepTail >= next.compactMaxTurns) throw new Error('压缩保留条数必须是 6 到触发条数减 1 之间的整数');
-    next.assistantTurnLimit = Number(next.assistantTurnLimit);
-    next.assistantKeepTail = Number(next.assistantKeepTail);
-    if (!Number.isInteger(next.assistantTurnLimit) || next.assistantTurnLimit < 21 || next.assistantTurnLimit > 99) throw new Error('100 轮守卫触发条数必须是 21 到 99 的整数');
-    if (!Number.isInteger(next.assistantKeepTail) || next.assistantKeepTail < 6 || next.assistantKeepTail >= next.assistantTurnLimit) throw new Error('100 轮守卫保留条数必须是 6 到触发条数减 1 之间的整数');
-    if (typeof next.compactHandoff !== 'string' || next.compactHandoff.length > 8192) throw new Error('重要事实最多 8192 字符');
-    if (typeof next.contextHint !== 'boolean') throw new Error('contextHint 必须为布尔值');
-    next.contextHintInterval = Number(next.contextHintInterval);
-    if (!Number.isInteger(next.contextHintInterval) || next.contextHintInterval < 3 || next.contextHintInterval > 100) throw new Error('总结间隔必须是 3 到 100 的整数');
-    if (typeof next.toolOutputTrim !== 'boolean') throw new Error('toolOutputTrim 必须为布尔值');
-    next.toolOutputTrimChars = Number(next.toolOutputTrimChars);
-    next.toolOutputKeepRecent = Number(next.toolOutputKeepRecent);
-    if (!Number.isInteger(next.toolOutputTrimChars) || next.toolOutputTrimChars < 2000 || next.toolOutputTrimChars > 60000) throw new Error('工具输出截断阈值必须是 2000 到 60000 的整数');
-    if (!Number.isInteger(next.toolOutputKeepRecent) || next.toolOutputKeepRecent < 0 || next.toolOutputKeepRecent > 40) throw new Error('最近豁免条数必须是 0 到 40 的整数');
     const restart = next.port !== config.port || next.host !== config.host;
     const resume = next.autoStart && !config.autoStart;
     await cfgSave(next);

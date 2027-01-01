@@ -76,7 +76,15 @@ test('getState 与 overlay state 推送携带当前插件版本', { timeout: 100
   await call('hooks.boot', { sessionId: 'version-session' }, 'hook.invoke');
   const state = await call('ui.getState');
   assert.equal(state.pluginVersion, manifest.version);
+  assert.match(state.compaction.snapshot.instanceId, /^[0-9a-f-]{36}$/i);
+  assert.ok(Number.isSafeInteger(state.compaction.snapshot.sequence) && state.compaction.snapshot.sequence > 0);
+  const next = await call('ui.getState');
+  assert.equal(next.compaction.snapshot.instanceId, state.compaction.snapshot.instanceId);
+  assert.ok(next.compaction.snapshot.sequence > state.compaction.snapshot.sequence);
   await overlayReceived;
   assert.ok(overlayStates.length > 0);
-  assert.equal(overlayStates.at(-1).pluginVersion, manifest.version);
+  const pushed = overlayStates.at(-1);
+  assert.equal(pushed.pluginVersion, manifest.version);
+  assert.equal(pushed.compaction.snapshot.instanceId, state.compaction.snapshot.instanceId);
+  assert.ok(Number.isSafeInteger(pushed.compaction.snapshot.sequence) && pushed.compaction.snapshot.sequence > 0);
 });
